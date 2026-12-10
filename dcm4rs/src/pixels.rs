@@ -274,14 +274,27 @@ impl PixelDescriptor {
     /// This is the size the codecs produce and the size after chroma expansion, so it is what
     /// [`DicomFile::decode_frame`] returns and what a compression codec is checked against.
     pub fn frame_size(&self) -> usize {
-        let pixels = usize::from(self.rows)
-            * usize::from(self.columns)
-            * usize::from(self.samples_per_pixel);
-        if self.bits_allocated < 8 {
+        self.checked_frame_size().unwrap_or(usize::MAX)
+    }
+
+    /// Bytes in one decoded frame, or an error when the size does not fit in `usize`.
+    ///
+    /// The arithmetic is done in `u64`: 16-bit Rows and Columns with four 32-bit samples can
+    /// describe a frame larger than a 32-bit address space, and codecs check this before
+    /// allocating their output.
+    pub fn checked_frame_size(&self) -> Result<usize> {
+        let pixels =
+            u64::from(self.rows) * u64::from(self.columns) * u64::from(self.samples_per_pixel);
+        let bytes = if self.bits_allocated < 8 {
             pixels.div_ceil(8)
         } else {
-            pixels * self.bytes_per_sample()
-        }
+            pixels * u64::from(self.bits_allocated).div_ceil(8)
+        };
+        usize::try_from(bytes).map_err(|_| {
+            Error::InvalidPixelData(format!(
+                "decoded frame needs {bytes} bytes, more than this platform can address"
+            ))
+        })
     }
 
     /// Bytes of one frame as Pixel Data stores them.
@@ -291,22 +304,25 @@ impl PixelDescriptor {
     /// `YBR_PARTIAL_420` keeps four pixels in six, so a native frame is smaller than the decoded
     /// one until the chroma is expanded.
     pub fn stored_frame_size(&self) -> usize {
-        let pixels = usize::from(self.rows) * usize::from(self.columns);
-        if self.bits_allocated < 8 {
-            return (pixels * usize::from(self.samples_per_pixel)).div_ceil(8);
-        }
-        let samples = match self.photometric {
-            PhotometricInterpretation::YbrFull422 | PhotometricInterpretation::YbrPartial422
-                if self.samples_per_pixel == 3 =>
-            {
-                pixels * 2
-            }
-            PhotometricInterpretation::YbrPartial420 if self.samples_per_pixel == 3 => {
-                (pixels * 3).div_ceil(2)
-            }
-            _ => pixels * usize::from(self.samples_per_pixel),
+        let pixels = u64::from(self.rows) * u64::from(self.columns);
+        let bytes = if self.bits_allocated < 8 {
+            (pixels * u64::from(self.samples_per_pixel)).div_ceil(8)
+        } else {
+            let samples = match self.photometric {
+                PhotometricInterpretation::YbrFull422
+                | PhotometricInterpretation::YbrPartial422
+                    if self.samples_per_pixel == 3 =>
+                {
+                    pixels * 2
+                }
+                PhotometricInterpretation::YbrPartial420 if self.samples_per_pixel == 3 => {
+                    (pixels * 3).div_ceil(2)
+                }
+                _ => pixels * u64::from(self.samples_per_pixel),
+            };
+            samples * u64::from(self.bits_allocated).div_ceil(8)
         };
-        samples * self.bytes_per_sample()
+        usize::try_from(bytes).unwrap_or(usize::MAX)
     }
 }
 
@@ -498,6 +514,7 @@ impl DicomFile {
     pub fn decode_frame(&self, index: usize) -> Result<Vec<u8>> {
         let descriptor = self.dataset.pixel_descriptor()?;
         let syntax = self.transfer_syntax()?;
+        let limit = self.read_options().max_decoded_frame_size;
         if self.is_deferred(tags::PIXEL_DATA) {
             return match self.iter_frames()?.nth(index) {
                 Some(frame) => frame,
@@ -508,7 +525,7 @@ impl DicomFile {
             };
         }
         if !syntax.is_encapsulated() {
-            return decode_frame_bytes(syntax, &descriptor, self.native_frame_bytes(index)?);
+            return decode_frame_bytes(syntax, &descriptor, self.native_frame_bytes(index)?, limit);
         }
         let frames = self.pixel_frames()?;
         let frame = frames.get(index).ok_or_else(|| {
@@ -517,16 +534,17 @@ impl DicomFile {
                 frames.len()
             ))
         })?;
-        decode_frame_bytes(syntax, &descriptor, frame)
+        decode_frame_bytes(syntax, &descriptor, frame, limit)
     }
 
     /// Decode every frame of this file.
     pub fn decode_pixel_data(&self) -> Result<Vec<Vec<u8>>> {
         let descriptor = self.dataset.pixel_descriptor()?;
         let syntax = self.transfer_syntax()?;
+        let limit = self.read_options().max_decoded_frame_size;
         self.pixel_frames()?
             .iter()
-            .map(|frame| decode_frame_bytes(syntax, &descriptor, frame))
+            .map(|frame| decode_frame_bytes(syntax, &descriptor, frame, limit))
             .collect()
     }
 
@@ -542,6 +560,7 @@ impl DicomFile {
     pub fn iter_frames(&self) -> Result<Frames<'_>> {
         let descriptor = self.pixel_descriptor()?;
         let syntax = self.transfer_syntax()?;
+        let limit = self.read_options().max_decoded_frame_size;
         if !syntax.is_encapsulated() {
             let length = self
                 .deferred_elements()
@@ -549,7 +568,7 @@ impl DicomFile {
                 .find(|element| element.tag == tags::PIXEL_DATA)
                 .map(|element| (element.offset, element.length));
             if let Some((offset, length)) = length {
-                return self.stream_native_frames(descriptor, syntax, offset, length);
+                return self.stream_native_frames(descriptor, syntax, offset, length, limit);
             }
         }
         let encoded = if syntax.is_encapsulated() {
@@ -561,6 +580,7 @@ impl DicomFile {
             encoded,
             descriptor,
             syntax,
+            limit,
         })
     }
 
@@ -571,6 +591,7 @@ impl DicomFile {
         syntax: TransferSyntax,
         offset: usize,
         length: usize,
+        limit: usize,
     ) -> Result<Frames<'a>> {
         let frame_size = descriptor.stored_frame_size();
         if frame_size == 0 {
@@ -593,6 +614,7 @@ impl DicomFile {
             },
             descriptor,
             syntax,
+            limit,
         })
     }
 
@@ -772,6 +794,8 @@ pub struct Frames<'a> {
     encoded: Encoded<'a>,
     descriptor: PixelDescriptor,
     syntax: TransferSyntax,
+    /// `ReadOptions::max_decoded_frame_size` of the file being iterated.
+    limit: usize,
 }
 
 enum Encoded<'a> {
@@ -799,7 +823,12 @@ impl Iterator for Frames<'_> {
                 let frame_size = self.descriptor.stored_frame_size();
                 let (frame, rest) = bytes.split_at(frame_size.min(bytes.len()));
                 *bytes = rest;
-                Some(decode_frame_bytes(self.syntax, &self.descriptor, frame))
+                Some(decode_frame_bytes(
+                    self.syntax,
+                    &self.descriptor,
+                    frame,
+                    self.limit,
+                ))
             }
             Encoded::NativeSource {
                 reader,
@@ -819,11 +848,21 @@ impl Iterator for Frames<'_> {
                     }
                 };
                 *offset += frame_size;
-                Some(decode_frame_bytes(self.syntax, &self.descriptor, &frame))
+                Some(decode_frame_bytes(
+                    self.syntax,
+                    &self.descriptor,
+                    &frame,
+                    self.limit,
+                ))
             }
             Encoded::Encapsulated(frames) => {
                 let frame = frames.next()?;
-                Some(decode_frame_bytes(self.syntax, &self.descriptor, &frame))
+                Some(decode_frame_bytes(
+                    self.syntax,
+                    &self.descriptor,
+                    &frame,
+                    self.limit,
+                ))
             }
         }
     }
@@ -1083,17 +1122,25 @@ fn decode_frame_bytes(
     syntax: TransferSyntax,
     descriptor: &PixelDescriptor,
     frame: &[u8],
+    limit: usize,
 ) -> Result<Vec<u8>> {
     if let TransferSyntax::Encapsulated(uid) = syntax {
+        let size = descriptor.checked_frame_size()?;
+        if limit != usize::MAX && size > limit {
+            return Err(Error::LimitExceeded {
+                what: "decoded frame size",
+                limit,
+            });
+        }
         if uid == "1.2.840.10008.1.2.5" {
             return rle::decode(frame, descriptor);
         }
         if is_jpeg_lossless_uid(uid) {
-            return jpeg_lossless::decode(frame, descriptor);
+            return jpeg_lossless::decode(frame, descriptor, limit);
         }
         #[cfg(feature = "pixel-jpeg")]
         if is_jpeg_uid(uid) {
-            return jpeg::decode(frame, descriptor);
+            return jpeg::decode(frame, descriptor, limit);
         }
         #[cfg(feature = "pixel-jpegls")]
         if is_jpegls_uid(uid) {
@@ -1101,17 +1148,42 @@ fn decode_frame_bytes(
         }
         #[cfg(feature = "pixel-j2k")]
         if is_j2k_uid(uid) {
-            return j2k::decode(frame, descriptor);
+            return j2k::decode(frame, descriptor, limit);
         }
         #[cfg(feature = "pixel-jxl")]
         if is_jxl_uid(uid) {
-            return jxl::decode(frame, descriptor);
+            return jxl::decode(frame, descriptor, limit);
         }
         return Err(Error::UnsupportedPixelData(format!(
             "transfer syntax {uid}"
         )));
     }
     Ok(frame.to_vec())
+}
+
+/// Reject a codestream that declares more sample bytes than `limit`.
+///
+/// The descriptor check in [`decode_frame_bytes`] only bounds what the data set claims; a
+/// codestream header can declare a much larger frame, which a decoder would allocate before it
+/// compares the output with the descriptor. Codecs call this on their parsed header first.
+fn check_declared_frame_size(
+    descriptor: &PixelDescriptor,
+    width: u64,
+    height: u64,
+    samples: u64,
+    limit: usize,
+) -> Result<()> {
+    let bytes = width
+        .saturating_mul(height)
+        .saturating_mul(samples)
+        .saturating_mul(u64::from(descriptor.bits_allocated).div_ceil(8));
+    if limit != usize::MAX && bytes > u64::try_from(limit).unwrap_or(u64::MAX) {
+        return Err(Error::LimitExceeded {
+            what: "decoded frame size",
+            limit,
+        });
+    }
+    Ok(())
 }
 
 /// JPEG Lossless (Process 14) and Process 14 Selection Value 1 (`.57`, `.70`).

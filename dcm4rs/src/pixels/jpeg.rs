@@ -11,7 +11,10 @@ use crate::error::{Error, Result};
 /// bits with libjpeg-turbo's inverse DCT. Both paths deliver RGB for three-component images and
 /// grayscale for one-component images, matching the layout DICOM applications expect after JPEG
 /// decompression.
-pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor) -> Result<Vec<u8>> {
+pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor, limit: usize) -> Result<Vec<u8>> {
+    if let Some((width, height, samples)) = declared_frame_size(frame) {
+        super::check_declared_frame_size(descriptor, width, height, samples, limit)?;
+    }
     let repaired = repair_sequential_spectral_end(frame);
     let frame = repaired.as_deref().unwrap_or(frame);
     let pixels = if descriptor.bits_allocated > 8 {
@@ -84,6 +87,51 @@ fn repair_sequential_spectral_end(frame: &[u8]) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// Frame width, height and component count from the first SOF marker.
+///
+/// `None` when the stream is not a JPEG or the header ends first; the decoder then reports the
+/// malformed stream itself.
+fn declared_frame_size(frame: &[u8]) -> Option<(u64, u64, u64)> {
+    if frame.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut offset = 2;
+    loop {
+        if frame.get(offset).copied() != Some(0xFF) {
+            return None;
+        }
+        while frame.get(offset + 1).copied() == Some(0xFF) {
+            offset += 1;
+        }
+        let marker = frame.get(offset + 1).copied()?;
+        offset += 2;
+        match marker {
+            // Markers that carry no length field.
+            0x01 | 0xD0..=0xD7 => continue,
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) => {
+                let length = u16::from_be_bytes([*frame.get(offset)?, *frame.get(offset + 1)?]);
+                if length < 8 {
+                    return None;
+                }
+                let height = u16::from_be_bytes([*frame.get(offset + 3)?, *frame.get(offset + 4)?]);
+                let width = u16::from_be_bytes([*frame.get(offset + 5)?, *frame.get(offset + 6)?]);
+                let samples = *frame.get(offset + 7)?;
+                return Some((u64::from(width), u64::from(height), u64::from(samples)));
+            }
+            0xD9 => return None,
+            _ => {}
+        }
+        let length = u16::from_be_bytes([*frame.get(offset)?, *frame.get(offset + 1)?]);
+        if length < 2 {
+            return None;
+        }
+        offset += usize::from(length);
+        if offset >= frame.len() {
+            return None;
+        }
+    }
 }
 
 fn decode_narrow(frame: &[u8]) -> Result<Vec<u8>> {
