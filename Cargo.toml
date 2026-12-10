@@ -1,5 +1,5 @@
 [workspace]
-members = ["dcm4rs", "cli"]
+members = ["dcm4rs", "cli", "net"]
 exclude = ["fuzz"]
 resolver = "2"
 
