@@ -1,8 +1,13 @@
 //! DICOM upper layer (PS3.8) and DIMSE (PS3.7) over TCP.
 //!
 //! This is the first slice of the package the README has always promised: association
-//! negotiation and the Verification service (C-ECHO), as both requestor and provider. The
-//! transport is synchronous and uses [`std::net`], so the crate depends on `dcm4rs` alone.
+//! negotiation and the Verification service (C-ECHO), as both requestor and provider.
+//!
+//! Two transports share the same protocol code:
+//!
+//! - the blocking [`Scu`] and [`Scp`] are always available and use [`std::net`];
+//! - the `tokio` feature adds [`AsyncScu`] and [`AsyncScp`], which can share a runtime with
+//!   axum or another web framework.
 //!
 //! ```no_run
 //! use dcm4rs_net::{Scu, ScuConfig};
@@ -19,10 +24,19 @@
 #![deny(rust_2018_idioms)]
 #![warn(missing_docs)]
 
-mod association;
 mod dimse;
 mod error;
 mod pdu;
+mod protocol;
 
-pub use association::{Scp, Scu, ScuConfig};
+mod sync;
+
+#[cfg(feature = "tokio")]
+mod asynchronous;
+
 pub use error::{Error, Result};
+pub use protocol::{ScpConfig, ScuConfig};
+pub use sync::{Scp, Scu};
+
+#[cfg(feature = "tokio")]
+pub use asynchronous::{AsyncScp, AsyncScu};

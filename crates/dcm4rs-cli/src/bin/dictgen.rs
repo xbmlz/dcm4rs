@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
+//! cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml crates/dcm4rs/src/dictionary/generated.rs
 //! ```
 
 use std::collections::{BTreeMap, HashSet};
@@ -22,7 +22,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let input = args.next().unwrap_or_else(|| "data/part06.xml".to_owned());
     let output = args
         .next()
-        .unwrap_or_else(|| "dcm4rs/src/dictionary/generated.rs".to_owned());
+        .unwrap_or_else(|| "crates/dcm4rs/src/dictionary/generated.rs".to_owned());
 
     let xml = fs::read_to_string(&input)?;
     let rows = extract_rows(&xml);

@@ -219,15 +219,20 @@ The PS3.6 dictionary is generated and committed, so building needs no network ac
 standard elements and 88 repeating groups. Regenerate it with the generator in `dcm4rs-cli`:
 
 ```bash
-cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
+cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml crates/dcm4rs/src/dictionary/generated.rs
 ```
 
 See [data/README.md](data/README.md) for the source files.
 
 ## Networking
 
-The `dcm4rs-net` package implements the DICOM upper layer over synchronous TCP and the
-Verification service (C-ECHO), as both requestor and provider:
+The `dcm4rs-net` package implements the DICOM upper layer and the Verification service
+(C-ECHO), as both requestor and provider. Two transports share the same protocol code:
+
+- the blocking `Scu` and `Scp` are always available and use `std::net`;
+- the `tokio` feature adds `AsyncScu` and `AsyncScp`, which can share a runtime with axum.
+
+Blocking requestor and provider:
 
 ```rust
 use dcm4rs_net::{Scp, Scu, ScuConfig};
@@ -245,8 +250,36 @@ fn main() -> dcm4rs_net::Result<()> {
 }
 ```
 
-It uses `std::net` and does not pull in an async runtime. C-STORE, C-FIND, C-GET and C-MOVE are
-not implemented yet, and the package stays `publish = false` until the rest of the services land.
+The same service over Tokio; run it alongside `axum::serve` on the same runtime:
+
+```rust
+use dcm4rs_net::{AsyncScp, AsyncScu, ScuConfig};
+
+#[tokio::main]
+async fn main() -> dcm4rs_net::Result<()> {
+    let scp = AsyncScp::bind("127.0.0.1:11112").await?;
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = scp.serve_one().await {
+                eprintln!("association failed: {error}");
+            }
+        }
+    });
+
+    let mut scu = AsyncScu::connect("127.0.0.1:11112", &ScuConfig::default()).await?;
+    scu.echo().await?;
+    scu.release().await?;
+    Ok(())
+}
+```
+
+Enable the async transport with
+`dcm4rs-net = { path = "crates/dcm4rs-net", features = ["tokio"] }`; without that feature the
+crate uses `std::net` and pulls in no async runtime. For many associations, spawn a Tokio task per
+`serve_one` call, or move the blocking `Scp` to a dedicated thread or `spawn_blocking`.
+
+C-STORE, C-FIND, C-GET and C-MOVE are not implemented yet, and the package stays
+`publish = false` until the rest of the services land.
 
 ## Contributing
 
@@ -279,10 +312,10 @@ The workspace:
 
 ```
 Cargo.toml  virtual workspace
-dcm4rs/     library: Tag / Vr / Value / Element / DataSet, dictionary, file and pixel I/O
-cli/        package `dcm4rs-cli`: the `dcm4rs` command and the dictionary generator
-net/        package `dcm4rs-net`: the DICOM upper layer and C-ECHO, requestor and provider
-data/       PS3.6 DocBook source (not committed)
+crates/dcm4rs/      library: Tag / Vr / Value / Element / DataSet, dictionary, file and pixel I/O
+crates/dcm4rs-cli/  package `dcm4rs-cli`: the `dcm4rs` command and the dictionary generator
+crates/dcm4rs-net/  package `dcm4rs-net`: the DICOM upper layer and C-ECHO, requestor and provider
+data/               PS3.6 DocBook source (not committed)
 ```
 
 ## Status

@@ -67,10 +67,13 @@ pub(crate) enum Pdu {
     Abort { source: u8, reason: u8 },
 }
 
-/// Read one PDU from `stream`.
-pub(crate) fn read_pdu(stream: &mut impl Read) -> Result<Pdu> {
-    let mut header = [0u8; 6];
-    stream.read_exact(&mut header)?;
+/// PDU type and body length from the six-byte PDU header.
+pub(crate) fn parse_header(header: &[u8]) -> Result<(u8, usize)> {
+    if header.len() < 6 {
+        return Err(Error::Pdu(
+            "PDU header is shorter than six bytes".to_owned(),
+        ));
+    }
     let length = usize::try_from(u32::from_be_bytes([
         header[2], header[3], header[4], header[5],
     ]))
@@ -80,23 +83,24 @@ pub(crate) fn read_pdu(stream: &mut impl Read) -> Result<Pdu> {
             "PDU body of {length} bytes exceeds the {MAX_PDU_BODY}-byte limit"
         )));
     }
-    let mut body = vec![0u8; length];
-    stream.read_exact(&mut body)?;
-    match header[0] {
-        A_ASSOCIATE_RQ => Ok(Pdu::AssociateRequest(parse_associate(&body)?)),
-        A_ASSOCIATE_AC => Ok(Pdu::AssociateAccept(parse_associate(&body)?)),
-        A_ASSOCIATE_RJ => parse_reject(&body),
-        P_DATA_TF => Ok(Pdu::PData(parse_pdata(&body)?)),
-        A_RELEASE_RQ => Ok(Pdu::ReleaseRequest),
-        A_RELEASE_RP => Ok(Pdu::ReleaseResponse),
-        A_ABORT => parse_abort(&body),
-        other => Err(Error::Pdu(format!("unknown PDU type 0x{other:02X}"))),
-    }
+    Ok((header[0], length))
 }
 
-/// Write one PDU to `stream`.
-pub(crate) fn write_pdu(stream: &mut impl Write, pdu: &Pdu) -> Result<()> {
-    let (kind, body) = encode_pdu(pdu)?;
+/// Decode one PDU from the bytes that came off the wire.
+pub(crate) fn decode_pdu(bytes: &[u8]) -> Result<Pdu> {
+    let (kind, length) = parse_header(bytes)?;
+    let end = 6usize
+        .checked_add(length)
+        .ok_or_else(|| Error::Pdu("PDU length overflows".to_owned()))?;
+    let body = bytes
+        .get(6..end)
+        .ok_or_else(|| Error::Pdu("PDU is shorter than its declared length".to_owned()))?;
+    parse_body(kind, body)
+}
+
+/// Encode one PDU into the bytes that go on the wire.
+pub(crate) fn encode_pdu(pdu: &Pdu) -> Result<Vec<u8>> {
+    let (kind, body) = encode_body(pdu)?;
     let length = u32::try_from(body.len())
         .map_err(|_| Error::Pdu("PDU body does not fit 32 bits".to_owned()))?;
     let mut out = Vec::with_capacity(body.len() + 6);
@@ -104,11 +108,41 @@ pub(crate) fn write_pdu(stream: &mut impl Write, pdu: &Pdu) -> Result<()> {
     out.push(0);
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(&body);
-    stream.write_all(&out)?;
+    Ok(out)
+}
+
+/// Read one PDU from a blocking stream.
+pub(crate) fn read_pdu(stream: &mut impl Read) -> Result<Pdu> {
+    let mut header = [0u8; 6];
+    stream.read_exact(&mut header)?;
+    let (_, length) = parse_header(&header)?;
+    let mut bytes = vec![0u8; length + 6];
+    bytes[..6].copy_from_slice(&header);
+    stream.read_exact(&mut bytes[6..])?;
+    decode_pdu(&bytes)
+}
+
+/// Write one PDU to a blocking stream.
+pub(crate) fn write_pdu(stream: &mut impl Write, pdu: &Pdu) -> Result<()> {
+    let bytes = encode_pdu(pdu)?;
+    stream.write_all(&bytes)?;
     Ok(())
 }
 
-fn encode_pdu(pdu: &Pdu) -> Result<(u8, Vec<u8>)> {
+fn parse_body(kind: u8, body: &[u8]) -> Result<Pdu> {
+    match kind {
+        A_ASSOCIATE_RQ => Ok(Pdu::AssociateRequest(parse_associate(body)?)),
+        A_ASSOCIATE_AC => Ok(Pdu::AssociateAccept(parse_associate(body)?)),
+        A_ASSOCIATE_RJ => parse_reject(body),
+        P_DATA_TF => Ok(Pdu::PData(parse_pdata(body)?)),
+        A_RELEASE_RQ => Ok(Pdu::ReleaseRequest),
+        A_RELEASE_RP => Ok(Pdu::ReleaseResponse),
+        A_ABORT => parse_abort(body),
+        other => Err(Error::Pdu(format!("unknown PDU type 0x{other:02X}"))),
+    }
+}
+
+fn encode_body(pdu: &Pdu) -> Result<(u8, Vec<u8>)> {
     match pdu {
         Pdu::AssociateRequest(associate) => {
             Ok((A_ASSOCIATE_RQ, encode_associate(associate, false)?))

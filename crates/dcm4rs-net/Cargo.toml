@@ -1,0 +1,22 @@
+[package]
+name = "dcm4rs-net"
+description = "DICOM upper layer: associations and DIMSE services over TCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository = "https://github.com/xbmlz/dcm4rs"
+homepage = "https://github.com/xbmlz/dcm4rs"
+publish = false
+
+[features]
+# Tokio requestor and provider, for sharing a runtime with axum or another web framework.
+# The blocking `std::net` API is always available and pulls in no async runtime.
+tokio = ["dep:tokio"]
+
+[dependencies]
+dcm4rs.workspace = true
+tokio = { version = "1", optional = true, features = ["net", "io-util", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }

@@ -1,13 +1,13 @@
 # Data source
 
 `part06.xml` is the DocBook source of DICOM PS3.6 (currently 2026d), used to generate
-`dcm4rs/src/dictionary/generated.rs`. The file is about 9.6 MB and is not committed.
+`crates/dcm4rs/src/dictionary/generated.rs`. The file is about 9.6 MB and is not committed.
 
 To fetch and regenerate:
 
 ```bash
 curl -L -o data/part06.xml https://dicom.nema.org/medical/dicom/current/source/docbook/part06/part06.xml
-cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
+cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml crates/dcm4rs/src/dictionary/generated.rs
 ```
 
 The generator locates its columns by the five headers `Tag` / `Name` / `Keyword` / `VR` / `VM`

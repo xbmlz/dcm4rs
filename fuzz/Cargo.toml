@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-dcm4rs = { path = "../dcm4rs", default-features = false }
+dcm4rs = { path = "../crates/dcm4rs", default-features = false }
 
 [[bin]]
 name = "parse_file"

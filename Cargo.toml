@@ -1,5 +1,5 @@
 [workspace]
-members = ["dcm4rs", "cli", "net"]
+members = ["crates/dcm4rs", "crates/dcm4rs-cli", "crates/dcm4rs-net"]
 exclude = ["fuzz"]
 resolver = "2"
 
@@ -10,4 +10,4 @@ rust-version = "1.88"
 license = "MIT"
 
 [workspace.dependencies]
-dcm4rs = { path = "dcm4rs", version = "0.4.0" }
+dcm4rs = { path = "crates/dcm4rs", version = "0.4.0" }
