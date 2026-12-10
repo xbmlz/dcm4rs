@@ -18,7 +18,7 @@
 //! # Ok::<(), dcm4rs_net::Error>(())
 //! ```
 //!
-//! C-FIND, C-GET, C-MOVE and C-STORE are not implemented yet.
+//! C-FIND, C-GET and C-MOVE are not implemented yet.
 
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
@@ -35,7 +35,9 @@ mod sync;
 mod asynchronous;
 
 pub use error::{Error, Result};
-pub use protocol::{ScpConfig, ScuConfig};
+pub use protocol::{
+    AcceptedContext, ContextProposal, ScpConfig, ScpHandler, ScuConfig, StoreRequest, StoreResponse,
+};
 pub use sync::{Scp, Scu};
 
 #[cfg(feature = "tokio")]

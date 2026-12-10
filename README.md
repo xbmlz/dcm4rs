@@ -226,8 +226,8 @@ See [data/README.md](data/README.md) for the source files.
 
 ## Networking
 
-The `dcm4rs-net` package implements the DICOM upper layer and the Verification service
-(C-ECHO), as both requestor and provider. Two transports share the same protocol code:
+The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO) and
+C-STORE, as both requestor and provider. Two transports share the same protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp`, which can share a runtime with axum.
@@ -278,8 +278,9 @@ Enable the async transport with
 crate uses `std::net` and pulls in no async runtime. For many associations, spawn a Tokio task per
 `serve_one` call, or move the blocking `Scp` to a dedicated thread or `spawn_blocking`.
 
-C-STORE, C-FIND, C-GET and C-MOVE are not implemented yet, and the package stays
-`publish = false` until the rest of the services land.
+C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
+set over an accepted Storage presentation context. C-FIND, C-GET and C-MOVE are not implemented
+yet, and the package stays `publish = false` until the rest of the services land.
 
 ## Contributing
 
@@ -331,13 +332,13 @@ frame iteration, RLE Lossless, baseline
 JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit and 12-bit JPEG /
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
-The `dcm4rs-net` package adds association negotiation and the Verification service (C-ECHO), as
-both requestor and provider.
+The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO) and
+C-STORE, as both requestor and provider.
 
 Not implemented yet:
 
-- C-STORE, C-FIND, C-GET and C-MOVE in `dcm4rs-net`, which currently provides association
-  negotiation and C-ECHO.
+- C-FIND, C-GET and C-MOVE in `dcm4rs-net`, which currently provides association negotiation,
+  C-ECHO and C-STORE.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

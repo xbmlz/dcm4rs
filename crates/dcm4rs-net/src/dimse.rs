@@ -1,4 +1,4 @@
-//! DIMSE command sets (PS3.7 Section 6) and the Verification service.
+//! DIMSE command sets (PS3.7 Section 6), Verification and C-STORE.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -11,13 +11,38 @@ pub(crate) const AFFECTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0002);
 pub(crate) const COMMAND_FIELD: Tag = Tag::new(0x0000, 0x0100);
 pub(crate) const MESSAGE_ID: Tag = Tag::new(0x0000, 0x0110);
 pub(crate) const MESSAGE_ID_BEING_RESPONDED_TO: Tag = Tag::new(0x0000, 0x0120);
+pub(crate) const PRIORITY: Tag = Tag::new(0x0000, 0x0700);
 pub(crate) const COMMAND_DATA_SET_TYPE: Tag = Tag::new(0x0000, 0x0800);
 pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
+pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
 
+pub(crate) const C_STORE_REQUEST: u16 = 0x0001;
+pub(crate) const C_STORE_RESPONSE: u16 = 0x8001;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
 pub(crate) const C_ECHO_RESPONSE: u16 = 0x8030;
 pub(crate) const STATUS_SUCCESS: u16 = 0x0000;
+pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
+pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
+pub(crate) const DATA_SET_PRESENT: u16 = 0x0000;
+pub(crate) const PRIORITY_MEDIUM: u16 = 0x0000;
+
+/// A parsed command set, limited to the services this crate implements.
+#[derive(Clone, Debug)]
+pub(crate) enum Command {
+    Echo {
+        message_id: u16,
+    },
+    Store {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
+        has_data: bool,
+    },
+    Unsupported {
+        field: u16,
+    },
+}
 
 /// Build a C-ECHO-RQ command set.
 pub(crate) fn echo_request(message_id: u16) -> Result<Vec<u8>> {
@@ -58,6 +83,95 @@ pub(crate) fn echo_response(message_id: u16) -> Result<Vec<u8>> {
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[STATUS_SUCCESS]));
     encode(&set)
+}
+
+/// Build a C-STORE-RQ command set. The data set follows the command on the association.
+pub(crate) fn store_request(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_STORE_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(PRIORITY, Vr::Us, Value::from_u16s(&[PRIORITY_MEDIUM]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build a C-STORE-RSP command set.
+pub(crate) fn store_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_STORE_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate a C-STORE-RSP and return its status.
+pub(crate) fn check_store_response(command: &[u8], message_id: u16) -> Result<u16> {
+    let set = decode(command)?;
+    let field = set.u16(COMMAND_FIELD)?;
+    if field != C_STORE_RESPONSE {
+        return Err(Error::Dimse(format!(
+            "expected C-STORE-RSP, got command field 0x{field:04X}"
+        )));
+    }
+    let responded = set.u16(MESSAGE_ID_BEING_RESPONDED_TO)?;
+    if responded != message_id {
+        return Err(Error::Dimse(format!(
+            "the response answers message {responded}, expected {message_id}"
+        )));
+    }
+    Ok(set.u16(STATUS)?)
+}
+
+/// Parse a command set into the service it requests.
+pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
+    let set = decode(command)?;
+    let field = set.u16(COMMAND_FIELD)?;
+    match field {
+        C_ECHO_REQUEST => Ok(Command::Echo {
+            message_id: set.u16(MESSAGE_ID)?,
+        }),
+        C_STORE_REQUEST => Ok(Command::Store {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        other => Ok(Command::Unsupported { field: other }),
+    }
 }
 
 /// Decode a command set; command sets are always explicit VR little endian.
