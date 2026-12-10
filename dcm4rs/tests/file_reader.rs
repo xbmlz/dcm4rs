@@ -956,11 +956,18 @@ fn inflated_data_stops_at_the_size_limit() {
         ..ReadOptions::default()
     };
     let error = DicomFile::read_with_options(&bytes, options).expect_err("inflated size limit");
-    match error {
-        Error::LimitExceeded { what, .. } => assert_eq!(what, "inflated data"),
+    match &error {
+        Error::LimitExceeded { what, .. } => assert_eq!(*what, "inflated data"),
         other => panic!("unexpected error: {other}"),
     }
+    assert!(error.to_string().contains("inflated data"));
     DicomFile::read(&bytes).expect("the default limit admits it");
+
+    let unbounded = ReadOptions {
+        max_inflated_size: usize::MAX,
+        ..ReadOptions::default()
+    };
+    DicomFile::read_with_options(&bytes, unbounded).expect("usize::MAX disables the limit");
 }
 
 /// A streamed read stops before buffering more than [`ReadOptions::max_stream_size`].
@@ -985,9 +992,17 @@ fn streamed_reads_stop_at_the_size_limit() {
     };
     let error = DicomFile::read_from_with_options(std::io::Cursor::new(bytes.clone()), options)
         .expect_err("stream size limit");
-    match error {
-        Error::LimitExceeded { what, .. } => assert_eq!(what, "stream size"),
+    match &error {
+        Error::LimitExceeded { what, .. } => assert_eq!(*what, "stream size"),
         other => panic!("unexpected error: {other}"),
     }
-    DicomFile::read_from(std::io::Cursor::new(bytes)).expect("the default limit admits it");
+    assert!(error.to_string().contains("stream size"));
+    DicomFile::read_from(std::io::Cursor::new(bytes.clone())).expect("the default limit admits it");
+
+    let unbounded = ReadOptions {
+        max_stream_size: usize::MAX,
+        ..ReadOptions::default()
+    };
+    DicomFile::read_from_with_options(std::io::Cursor::new(bytes), unbounded)
+        .expect("usize::MAX disables the limit");
 }
