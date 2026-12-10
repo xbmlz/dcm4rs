@@ -302,12 +302,15 @@ The reader is strict by default and every relaxation is an opt-in `ReadOptions` 
 crate forbids unsafe code, and only the `pixel-jpegls` feature links C code.
 
 The parser bounds sequence nesting (`ReadOptions::max_sequence_depth`, 128 items by default),
-refuses to inflate a deflated data set past `ReadOptions::max_inflated_size` (one GiB by default)
-and refuses to buffer a streamed input past `ReadOptions::max_stream_size` (one GiB by default);
-all three are configurable, and zero or `usize::MAX` respectively disable them. An element's
-length is still bounded only by the input. The file and encapsulated parsers are fuzzed in CI
-from a generated seed corpus for a bounded time (see `fuzz/`), which is not a substitute for
-those limits. The crate is pre-1.0 and not ready for production use.
+refuses to inflate a deflated data set past `ReadOptions::max_inflated_size` (one GiB by default),
+refuses to buffer a streamed input past `ReadOptions::max_stream_size` (one GiB by default), and
+refuses to decode a frame larger than `ReadOptions::max_decoded_frame_size` (one GiB by default).
+The frame limit is checked against the data set descriptor and, for each codec, against the
+codestream header before samples are allocated. `max_sequence_depth` is disabled by zero and the
+byte limits by `usize::MAX`. An element's length is still bounded only by the input. The file and
+encapsulated parsers are fuzzed in CI from a generated seed corpus for a bounded time (see
+`fuzz/`), which is not a substitute for those limits. The crate is pre-1.0 and not ready for
+production use.
 
 ## License
 

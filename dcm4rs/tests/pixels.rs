@@ -1108,3 +1108,74 @@ fn a_frame_index_past_the_native_frames_is_out_of_range() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_huge_frame_is_rejected_before_the_codec_allocates() {
+    // 60000 x 60000 with four 32-bit samples is 57.6 GB when decoded; the descriptor alone is
+    // cheap, so this must fail on the limit rather than on an allocation.
+    let mut set = pixel_set(60_000, 60_000, 4, 32, 1, "RGB");
+    let _ = set.set(
+        tags::PIXEL_DATA,
+        Vr::Ob,
+        Value::Fragments(vec![Vec::new(), vec![0u8; 16]]),
+    );
+    let file = file(set, RLE_UID);
+    match file.decode_frame(0) {
+        Err(Error::LimitExceeded { what, .. }) => assert_eq!(what, "decoded frame size"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_decoded_frame_limit_is_configurable() {
+    let mut set = pixel_set(16, 16, 1, 16, 1, "MONOCHROME2");
+    let _ = set.set(
+        tags::PIXEL_DATA,
+        Vr::Ow,
+        Value::from_bytes(vec![0u8; 16 * 16 * 2]),
+    );
+    let mut file = file(set, EXPLICIT_LE_UID);
+    file.compress_rle().expect("compress");
+    let bytes = file.write().expect("write");
+
+    let limited = DicomFile::read_with_options(
+        &bytes,
+        ReadOptions {
+            max_decoded_frame_size: 64,
+            ..ReadOptions::default()
+        },
+    )
+    .expect("read");
+    match limited.decode_frame(0) {
+        Err(Error::LimitExceeded { what, .. }) => assert_eq!(what, "decoded frame size"),
+        other => panic!("{other:?}"),
+    }
+    let mut frames = limited.iter_frames().expect("frames");
+    match frames.next().expect("one frame") {
+        Err(Error::LimitExceeded { what, .. }) => assert_eq!(what, "decoded frame size"),
+        other => panic!("{other:?}"),
+    }
+
+    let normal = DicomFile::read(&bytes).expect("read");
+    assert_eq!(normal.decode_frame(0).expect("decode").len(), 16 * 16 * 2);
+}
+
+#[cfg(feature = "pixel-jpeg")]
+#[test]
+fn a_jpeg_header_bomb_is_rejected_before_decoding() {
+    // SOI and an SOF0 that announces 60000 x 60000 with one component; there is no scan data.
+    let frame = vec![
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0xEA, 0x60, 0xEA, 0x60, 0x01, 0x01, 0x11, 0x00,
+    ];
+    let mut set = pixel_set(16, 16, 1, 8, 1, "MONOCHROME2");
+    let _ = set.set(
+        tags::PIXEL_DATA,
+        Vr::Ob,
+        Value::Fragments(vec![Vec::new(), frame]),
+    );
+    let file = file(set, "1.2.840.10008.1.2.4.50");
+    match file.decode_frame(0) {
+        Err(Error::LimitExceeded { what, .. }) => assert_eq!(what, "decoded frame size"),
+        other => panic!("{other:?}"),
+    }
+}

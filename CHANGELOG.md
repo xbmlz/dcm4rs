@@ -21,6 +21,12 @@
   resource cap from malformed input.
 - `dcm4rs/examples/make_fuzz_seeds.rs` writes the seed corpus the fuzz targets start from; the
   CI fuzz job runs it before fuzzing.
+- `ReadOptions::max_decoded_frame_size` bounds the samples one frame may decode to (one GiB by
+  default; `usize::MAX` disables the limit). It is checked against the data set descriptor and
+  against the codestream header of JPEG, JPEG Lossless, JPEG 2000 and JPEG XL before a codec
+  allocates its output.
+- `PixelDescriptor::checked_frame_size` reports a frame size that does not fit in `usize`
+  instead of overflowing.
 
 ### Changed
 

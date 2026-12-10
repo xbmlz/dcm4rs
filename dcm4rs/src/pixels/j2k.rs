@@ -15,6 +15,29 @@ const EOC: [u8; 2] = [0xFF, 0xD9];
 /// than "Failed to decode image". `pylibjpeg-data`'s replacement for the file pydicom issue
 /// #966 reports differs from the original by exactly one such segment — a `COM` reading
 /// "PADDING" that precedes `EOC` — so the stream decodes once the segment is gone.
+/// Frame width, height and component count from the `SIZ` marker of a raw codestream.
+///
+/// `None` for a JP2 container or a stream whose header ends first; the decoder reports the
+/// malformed stream itself.
+fn declared_frame_size(frame: &[u8]) -> Option<(u64, u64, u64)> {
+    if frame.get(..4)? != [0xFF, 0x4F, 0xFF, 0x51] {
+        return None;
+    }
+    let xsiz = u32::from_be_bytes(frame.get(8..12)?.try_into().ok()?);
+    let ysiz = u32::from_be_bytes(frame.get(12..16)?.try_into().ok()?);
+    let xosiz = u32::from_be_bytes(frame.get(16..20)?.try_into().ok()?);
+    let yosiz = u32::from_be_bytes(frame.get(20..24)?.try_into().ok()?);
+    let samples = u16::from_be_bytes(frame.get(40..42)?.try_into().ok()?);
+    if xsiz <= xosiz || ysiz <= yosiz {
+        return None;
+    }
+    Some((
+        u64::from(xsiz - xosiz),
+        u64::from(ysiz - yosiz),
+        u64::from(samples),
+    ))
+}
+
 fn strip_trailing_comment_segments(frame: &[u8]) -> Option<Vec<u8>> {
     if frame.get(..2)? != SOC {
         return None;
@@ -97,7 +120,10 @@ fn segment_length(frame: &[u8], offset: usize) -> Option<u16> {
 /// four must agree with the descriptor. Components are interleaved into native little-endian
 /// samples. Color codestreams have the inverse multiple-component transform applied by the
 /// decoder, so the returned samples are RGB.
-pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor) -> Result<Vec<u8>> {
+pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor, limit: usize) -> Result<Vec<u8>> {
+    if let Some((width, height, samples)) = declared_frame_size(frame) {
+        super::check_declared_frame_size(descriptor, width, height, samples, limit)?;
+    }
     let repaired = strip_trailing_comment_segments(frame);
     let frame = repaired.as_deref().unwrap_or(frame);
     let image = jpeg2k::Image::from_bytes(frame)

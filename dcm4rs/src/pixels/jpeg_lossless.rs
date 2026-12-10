@@ -209,8 +209,15 @@ struct Frame {
 }
 
 /// Decode one encapsulated JPEG lossless frame into little-endian samples.
-pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor) -> Result<Vec<u8>> {
+pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor, limit: usize) -> Result<Vec<u8>> {
     let layout = parse(frame)?;
+    super::check_declared_frame_size(
+        descriptor,
+        u64::try_from(layout.width).unwrap_or(u64::MAX),
+        u64::try_from(layout.height).unwrap_or(u64::MAX),
+        u64::try_from(layout.components.len()).unwrap_or(u64::MAX),
+        limit,
+    )?;
     let samples = decode_scan(&layout, frame)?;
 
     if layout.components.len() != usize::from(descriptor.samples_per_pixel) {

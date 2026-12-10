@@ -321,6 +321,15 @@ impl DicomFile {
         }
     }
 
+    /// The options this file was read with.
+    ///
+    /// Decoding applies the limits recorded here, so a file read with a
+    /// [`max_decoded_frame_size`](ReadOptions::max_decoded_frame_size) keeps that cap when its
+    /// frames are decoded later.
+    pub(crate) fn read_options(&self) -> ReadOptions {
+        self.read_options
+    }
+
     /// The elements whose values were left out of the data set because they reached
     /// [`ReadOptions::defer_size`].
     pub fn deferred_elements(&self) -> &[DeferredElement] {

@@ -9,7 +9,7 @@ use jxl_oxide::image::BitDepth;
 /// The decoder is asked for interleaved floating-point samples, then each sample is mapped back
 /// to the integer range defined by `Bits Stored`. JPEG XL integer samples are unsigned, so signed
 /// `Pixel Representation` is rejected.
-pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor) -> Result<Vec<u8>> {
+pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor, limit: usize) -> Result<Vec<u8>> {
     if descriptor.pixel_representation == PixelRepresentation::Signed {
         return Err(Error::UnsupportedPixelData(
             "JPEG XL signed samples are not supported".to_owned(),
@@ -41,6 +41,13 @@ pub(super) fn decode(frame: &[u8], descriptor: &PixelDescriptor) -> Result<Vec<u
             descriptor.samples_per_pixel
         )));
     }
+    super::check_declared_frame_size(
+        descriptor,
+        u64::from(image.width()),
+        u64::from(image.height()),
+        u64::from(samples),
+        limit,
+    )?;
     let bits = match image.image_header().metadata.bit_depth {
         BitDepth::IntegerSample { bits_per_sample } => bits_per_sample,
         BitDepth::FloatSample { .. } => {
