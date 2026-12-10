@@ -6,6 +6,11 @@
 
 - `dcm4rs-cli` now builds a `dcm4rs` binary (`info`, `dump`, `decompress`) and can be installed
   with `cargo install dcm4rs-cli`. The package was called `cli` and was not published.
+- `dcm4rs-net`, a new package implementing the DICOM upper layer: A-ASSOCIATE negotiation,
+  P-DATA-TF, release and abort, and the Verification service (C-ECHO) as both requestor and
+  provider. The blocking API uses `std::net`; the `tokio` feature adds `AsyncScu` and `AsyncScp`
+  for sharing a runtime with a web framework. C-STORE, C-FIND, C-GET and C-MOVE are not
+  implemented yet, and the package is not published.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.
@@ -19,7 +24,7 @@
   by default; `usize::MAX` disables the limit).
 - `Error::LimitExceeded` reports which configured limit a read exceeded, so callers can tell a
   resource cap from malformed input.
-- `dcm4rs/examples/make_fuzz_seeds.rs` writes the seed corpus the fuzz targets start from; the
+- `crates/dcm4rs/examples/make_fuzz_seeds.rs` writes the seed corpus the fuzz targets start from; the
   CI fuzz job runs it before fuzzing.
 - `ReadOptions::max_decoded_frame_size` bounds the samples one frame may decode to (one GiB by
   default; `usize::MAX` disables the limit). It is checked against the data set descriptor and
@@ -30,6 +35,8 @@
 
 ### Changed
 
+- Workspace members now live under `crates/` (`crates/dcm4rs`, `crates/dcm4rs-cli`,
+  `crates/dcm4rs-net`); package names and published artifacts are unchanged.
 - The sequence-nesting and inflation limits now report `Error::LimitExceeded` instead of
   `Error::InvalidData`; code matching the old variant must follow.
 

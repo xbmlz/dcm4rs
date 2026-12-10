@@ -14,10 +14,10 @@ code in the core and without a C toolchain unless you ask for one. Values are st
 the standard defines, so a file that is read and written back unmodified loses nothing.
 
 Note that *dcm4rs* is a general-purpose framework concerned with reading and writing DICOM data.
-It does not handle the specifics of individual SOP classes, and DICOM networking — associations
-and the DIMSE services — belongs to a separate `dcm4rs-net` package, the way *pydicom* keeps
-networking in [*pynetdicom*](https://github.com/pydicom/pynetdicom). The DICOM JSON model,
-media storage directories and waveform decoding are part of the library.
+It does not handle the specifics of individual SOP classes. DICOM networking — associations and
+the DIMSE services — is provided by the `dcm4rs-net` package in this workspace, the way
+*pydicom* keeps networking in [*pynetdicom*](https://github.com/pydicom/pynetdicom). The DICOM
+JSON model, media storage directories and waveform decoding are part of the library.
 
 > **Work in progress.** *dcm4rs* is under active development and is **not ready for production
 > use**. APIs may change without notice, and several codecs and the network layer are still
@@ -219,10 +219,67 @@ The PS3.6 dictionary is generated and committed, so building needs no network ac
 standard elements and 88 repeating groups. Regenerate it with the generator in `dcm4rs-cli`:
 
 ```bash
-cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
+cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml crates/dcm4rs/src/dictionary/generated.rs
 ```
 
 See [data/README.md](data/README.md) for the source files.
+
+## Networking
+
+The `dcm4rs-net` package implements the DICOM upper layer and the Verification service
+(C-ECHO), as both requestor and provider. Two transports share the same protocol code:
+
+- the blocking `Scu` and `Scp` are always available and use `std::net`;
+- the `tokio` feature adds `AsyncScu` and `AsyncScp`, which can share a runtime with axum.
+
+Blocking requestor and provider:
+
+```rust
+use dcm4rs_net::{Scp, Scu, ScuConfig};
+
+fn main() -> dcm4rs_net::Result<()> {
+    let scp = Scp::bind("127.0.0.1:11112")?;
+    let server = std::thread::spawn(move || scp.serve_one());
+
+    let mut scu = Scu::connect("127.0.0.1:11112", &ScuConfig::default())?;
+    scu.echo()?;
+    scu.release()?;
+
+    server.join().expect("server thread")?;
+    Ok(())
+}
+```
+
+The same service over Tokio; run it alongside `axum::serve` on the same runtime:
+
+```rust
+use dcm4rs_net::{AsyncScp, AsyncScu, ScuConfig};
+
+#[tokio::main]
+async fn main() -> dcm4rs_net::Result<()> {
+    let scp = AsyncScp::bind("127.0.0.1:11112").await?;
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = scp.serve_one().await {
+                eprintln!("association failed: {error}");
+            }
+        }
+    });
+
+    let mut scu = AsyncScu::connect("127.0.0.1:11112", &ScuConfig::default()).await?;
+    scu.echo().await?;
+    scu.release().await?;
+    Ok(())
+}
+```
+
+Enable the async transport with
+`dcm4rs-net = { path = "crates/dcm4rs-net", features = ["tokio"] }`; without that feature the
+crate uses `std::net` and pulls in no async runtime. For many associations, spawn a Tokio task per
+`serve_one` call, or move the blocking `Scp` to a dedicated thread or `spawn_blocking`.
+
+C-STORE, C-FIND, C-GET and C-MOVE are not implemented yet, and the package stays
+`publish = false` until the rest of the services land.
 
 ## Contributing
 
@@ -255,9 +312,10 @@ The workspace:
 
 ```
 Cargo.toml  virtual workspace
-dcm4rs/     library: Tag / Vr / Value / Element / DataSet, dictionary, file and pixel I/O
-cli/        package `dcm4rs-cli`: the `dcm4rs` command and the dictionary generator
-data/       PS3.6 DocBook source (not committed)
+crates/dcm4rs/      library: Tag / Vr / Value / Element / DataSet, dictionary, file and pixel I/O
+crates/dcm4rs-cli/  package `dcm4rs-cli`: the `dcm4rs` command and the dictionary generator
+crates/dcm4rs-net/  package `dcm4rs-net`: the DICOM upper layer and C-ECHO, requestor and provider
+data/               PS3.6 DocBook source (not committed)
 ```
 
 ## Status
@@ -273,9 +331,13 @@ frame iteration, RLE Lossless, baseline
 JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit and 12-bit JPEG /
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
+The `dcm4rs-net` package adds association negotiation and the Verification service (C-ECHO), as
+both requestor and provider.
+
 Not implemented yet:
 
-- Network services (association, C-FIND / C-MOVE / C-GET) as a separate `dcm4rs-net` package.
+- C-STORE, C-FIND, C-GET and C-MOVE in `dcm4rs-net`, which currently provides association
+  negotiation and C-ECHO.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 
