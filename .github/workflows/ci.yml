@@ -111,6 +111,8 @@ jobs:
           workspaces: "fuzz -> fuzz/target"
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
+      - name: Generate the seed corpus
+        run: cargo run -p dcm4rs --no-default-features --example make_fuzz_seeds
       - name: Fuzz the file parsers
         working-directory: fuzz
         run: cargo fuzz run parse_file -- -max_total_time=60

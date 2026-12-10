@@ -15,8 +15,17 @@
   default; zero disables the limit).
 - `ReadOptions::max_inflated_size` refuses to inflate a deflated data set past that many bytes
   (one GiB by default; `usize::MAX` disables the limit).
+- `ReadOptions::max_stream_size` bounds how many bytes `DicomFile::read_from` buffers (one GiB
+  by default; `usize::MAX` disables the limit).
+- `Error::LimitExceeded` reports which configured limit a read exceeded, so callers can tell a
+  resource cap from malformed input.
+- `dcm4rs/examples/make_fuzz_seeds.rs` writes the seed corpus the fuzz targets start from; the
+  CI fuzz job runs it before fuzzing.
 
 ### Changed
+
+- The sequence-nesting and inflation limits now report `Error::LimitExceeded` instead of
+  `Error::InvalidData`; code matching the old variant must follow.
 
 - The public enums that may gain variants are `#[non_exhaustive]`: `Error`, `Value`,
   `TransferSyntax`, `Charset`, `PhotometricInterpretation`, `ColorSpace` and `VrDef`. Downstream
