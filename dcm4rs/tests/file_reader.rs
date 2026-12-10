@@ -894,3 +894,71 @@ fn a_bare_data_set_can_defer_values() {
         .expect("deferred read");
     assert_eq!(element.string().unwrap(), "PATIENT-12345");
 }
+
+/// A sequence nested past [`ReadOptions::max_sequence_depth`] is rejected instead of exhausting
+/// the stack; a larger limit lets the same bytes through.
+#[test]
+fn sequence_nesting_stops_at_the_depth_limit() {
+    fn nested(levels: usize) -> DataSet {
+        let mut item = DataSet::new();
+        item.set_string(tag(0x0008, 0x0100), Vr::Sh, "LEAF");
+        for _ in 0..levels {
+            let mut outer = DataSet::new();
+            outer.set(tag(0x0008, 0x1115), Vr::Sq, Value::sequence(vec![item]));
+            item = outer;
+        }
+        item
+    }
+
+    let bytes = nested(130).write(EXPLICIT_LE).expect("encode");
+
+    let error = DataSet::read(&bytes, EXPLICIT_LE).expect_err("default depth limit");
+    match error {
+        Error::InvalidData { reason, .. } => assert!(reason.contains("nesting")),
+        other => panic!("unexpected error: {other}"),
+    }
+
+    let options = ReadOptions {
+        no_preamble: true,
+        assumed_syntax: EXPLICIT_LE,
+        max_sequence_depth: 200,
+        ..ReadOptions::default()
+    };
+    DicomFile::read_with_options(&bytes, options).expect("the raised limit admits it");
+
+    let unbound = ReadOptions {
+        no_preamble: true,
+        assumed_syntax: EXPLICIT_LE,
+        max_sequence_depth: 0,
+        ..ReadOptions::default()
+    };
+    DicomFile::read_with_options(&bytes, unbound).expect("zero disables the limit");
+}
+
+/// A deflated data set is not inflated past [`ReadOptions::max_inflated_size`].
+#[test]
+fn inflated_data_stops_at_the_size_limit() {
+    let mut set = DataSet::new();
+    set.set_string(tag(0x0008, 0x0016), Vr::Ui, "1.2.840.10008.5.1.4.1.1.2");
+    set.set_string(tag(0x0008, 0x0018), Vr::Ui, "1.2.3.4.5");
+    set.set(
+        tag(0x7FE0, 0x0010),
+        Vr::Ob,
+        Value::from_bytes(vec![0u8; 4096]),
+    );
+    let bytes = DicomFile::new(set, TransferSyntax::DeflatedExplicitVrLittleEndian)
+        .expect("file")
+        .write()
+        .expect("deflated bytes");
+
+    let options = ReadOptions {
+        max_inflated_size: 1024,
+        ..ReadOptions::default()
+    };
+    let error = DicomFile::read_with_options(&bytes, options).expect_err("inflated size limit");
+    match error {
+        Error::InvalidData { reason, .. } => assert!(reason.contains("inflated")),
+        other => panic!("unexpected error: {other}"),
+    }
+    DicomFile::read(&bytes).expect("the default limit admits it");
+}

@@ -82,23 +82,31 @@ fn samples(descriptor: &PixelDescriptor, frame: &[u8]) -> Result<Vec<i64>> {
         }),
         16 => Ok(if signed {
             frame
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| i64::from(i16::from_le_bytes([pair[0], pair[1]])))
                 .collect()
         } else {
             frame
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| i64::from(u16::from_le_bytes([pair[0], pair[1]])))
                 .collect()
         }),
         32 => Ok(if signed {
             frame
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|quad| i64::from(i32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]])))
                 .collect()
         } else {
             frame
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|quad| i64::from(u32::from_le_bytes([quad[0], quad[1], quad[2], quad[3]])))
                 .collect()
         }),
@@ -240,7 +248,9 @@ fn read_lut(
         16 => item
             .element(data)?
             .raw_value()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| f64::from(u16::from_le_bytes([pair[0], pair[1]])))
             .collect(),
         other => {

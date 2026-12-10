@@ -85,3 +85,35 @@ jobs:
         run: cargo test -p dcm4rs --no-default-features ${{ matrix.args }}
         env:
           PYLIBJPEG_DATA_DIR: ${{ github.workspace }}/.cache/pylibjpeg-data
+
+  msrv:
+    name: MSRV (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.88.0
+      - uses: Swatinem/rust-cache@v2
+      # The benches and dev-dependencies have their own MSRVs, so this checks the library and
+      # the command line crate only, against the lockfile the MSRV was measured with.
+      - name: Check
+        run: cargo check --workspace --locked
+
+  fuzz:
+    name: Fuzz (nightly)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "fuzz -> fuzz/target"
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz the file parsers
+        working-directory: fuzz
+        run: cargo fuzz run parse_file -- -max_total_time=60
+      - name: Fuzz the encapsulated framing
+        working-directory: fuzz
+        run: cargo fuzz run parse_encaps -- -max_total_time=60

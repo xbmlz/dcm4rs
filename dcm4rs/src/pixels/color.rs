@@ -14,6 +14,7 @@ use crate::pixels::{PhotometricInterpretation, PixelDescriptor};
 
 /// A colour space a decoded frame can be expressed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColorSpace {
     /// Red, green and blue.
     Rgb,
@@ -127,7 +128,7 @@ pub fn expand_ybr422(frame: &[u8], number_of_frames: usize) -> Result<Vec<u8>> {
             "number of frames must be non-zero".to_owned(),
         ));
     }
-    if frame.len() % (4 * number_of_frames) != 0 {
+    if !frame.len().is_multiple_of(4 * number_of_frames) {
         return Err(Error::InvalidPixelData(format!(
             "{} bytes of YBR_FULL_422 data do not divide into {} frame(s) of four bytes per two \
              pixels",
@@ -136,7 +137,7 @@ pub fn expand_ybr422(frame: &[u8], number_of_frames: usize) -> Result<Vec<u8>> {
         )));
     }
     let mut expanded = Vec::with_capacity(frame.len() / 2 * 3);
-    for group in frame.chunks_exact(4) {
+    for group in frame.as_chunks::<4>().0.iter() {
         expanded.extend_from_slice(&[group[0], group[2], group[3], group[1], group[2], group[3]]);
     }
     Ok(expanded)
@@ -273,7 +274,7 @@ impl PaletteColorLut {
                 )));
             }
         };
-        if frame.len() % bytes_per_index != 0 {
+        if !frame.len().is_multiple_of(bytes_per_index) {
             return Err(Error::InvalidPixelData(format!(
                 "{} bytes do not divide into {bytes_per_index}-byte indexes",
                 frame.len()
@@ -322,7 +323,7 @@ fn table(
                 return Ok(bytes[..entries].to_vec());
             }
             let mut table = Vec::with_capacity(entries);
-            for word in bytes.chunks_exact(2).take(entries) {
+            for word in bytes.as_chunks::<2>().0.iter().take(entries) {
                 let value = match endian {
                     Endian::Little => u16::from_le_bytes([word[0], word[1]]),
                     Endian::Big => u16::from_be_bytes([word[0], word[1]]),
@@ -358,7 +359,7 @@ fn table(
     }
     // The decoded frame is little endian, so a big-endian table is byte-swapped on the way out.
     let mut table = Vec::with_capacity(entries * 2);
-    for word in bytes.chunks_exact(2).take(entries) {
+    for word in bytes.as_chunks::<2>().0.iter().take(entries) {
         match endian {
             Endian::Little => table.extend_from_slice(word),
             Endian::Big => table.extend_from_slice(&[word[1], word[0]]),
@@ -394,7 +395,7 @@ fn ybr_partial_to_rgb(frame: &[u8]) -> Vec<u8> {
 
 fn rgb_to_ybr_full(frame: &[u8]) -> Vec<u8> {
     let mut ybr = Vec::with_capacity(frame.len());
-    for pixel in frame.chunks_exact(3) {
+    for pixel in frame.as_chunks::<3>().0.iter() {
         let (r, g, b) = (
             f64::from(pixel[0]),
             f64::from(pixel[1]),
@@ -409,7 +410,7 @@ fn rgb_to_ybr_full(frame: &[u8]) -> Vec<u8> {
 
 fn convert(frame: &[u8], map: impl Fn(u8, u8, u8) -> (f64, f64, f64)) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(frame.len());
-    for pixel in frame.chunks_exact(3) {
+    for pixel in frame.as_chunks::<3>().0.iter() {
         let (r, g, b) = map(pixel[0], pixel[1], pixel[2]);
         rgb.push(clamp(r));
         rgb.push(clamp(g));

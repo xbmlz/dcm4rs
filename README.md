@@ -6,7 +6,7 @@
 [![crates.io](https://img.shields.io/crates/v/dcm4rs.svg)](https://crates.io/crates/dcm4rs)
 [![docs.rs](https://docs.rs/dcm4rs/badge.svg)](https://docs.rs/dcm4rs)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
-[![MSRV](https://img.shields.io/badge/MSRV-1.75-blue.svg)](#installation)
+[![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](#installation)
 
 *dcm4rs* is a pure-Rust library for working with [DICOM](https://www.dicomstandard.org/) files. It
 reads, modifies and writes DICOM data sets, and decodes and encodes *Pixel Data*, without unsafe
@@ -30,7 +30,8 @@ media storage directories and waveform decoding are part of the library.
 dcm4rs = "0.4"
 ```
 
-Rust 1.75 or newer is required. The default `pixel-jpeg` feature decodes eight-bit and 12-bit
+Rust 1.88 or newer is required, because the current releases of `encoding_rs` and
+`oxiarc-jpeg` need it. The default `pixel-jpeg` feature decodes eight-bit and 12-bit
 JPEG; the remaining codecs are opt-in:
 
 | Feature | Default | Codec |
@@ -38,7 +39,7 @@ JPEG; the remaining codecs are opt-in:
 | `pixel-jpeg` | yes | 8-bit and 12-bit JPEG baseline, extended and progressive via `zune-jpeg` and `oxiarc-jpeg` |
 | `pixel-jpegls` | no | JPEG-LS lossless and near-lossless via `charls` (needs CMake and a C++ toolchain) |
 | `pixel-j2k` | no | JPEG 2000 / HTJ2K via `jpeg2k` with the pure-Rust `openjp2` port |
-| `pixel-jxl` | no | JPEG XL decoding via `jxl-oxide`, encoding via `zune-jpegxl` (needs Rust 1.80) |
+| `pixel-jxl` | no | JPEG XL decoding via `jxl-oxide`, encoding via `zune-jpegxl` |
 
 JPEG Lossless (Process 14 and Selection Value 1) needs no feature: it is pure Rust in the core,
 next to RLE Lossless.
@@ -232,7 +233,9 @@ cargo fmt --all -- --check
 ```
 
 CI runs formatting and lint checks, runs the suites under `cargo-llvm-cov` and uploads the LCOV
-report to Codecov (add a `CODECOV_TOKEN` repository secret; upload failures do not block CI).
+report to Codecov (add a `CODECOV_TOKEN` repository secret; upload failures do not block CI). A
+nightly job fuzzes the file and encapsulated-data parsers; run the same targets locally with
+`cargo install cargo-fuzz` and `cargo +nightly fuzz run parse_file` from `fuzz/`.
 The test modules mirror *pydicom*'s, one file per module, so behaviour can be compared module by
 module.
 
@@ -289,6 +292,19 @@ Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by 
 | `decompress` | the photometric interpretation becomes `RGB` when the codec handed back RGB, because the expanded chroma no longer matches `YBR_FULL_422`; *pydicom* leaves the attribute alone |
 | Colour conversion | eight-bit three-sample frames only; `YBR_ICT` and `YBR_RCT` need no conversion because the JPEG 2000 decoder already applies their inverse |
 | Generated UIDs | the `2.25.` UUID-derived root, which needs no registration, instead of *pydicom*'s `1.2.826.0.1.3680043.8.498.` prefix |
+
+## Security
+
+*dcm4rs* reads files it did not write, so malformed input is expected rather than exceptional.
+The reader is strict by default and every relaxation is an opt-in `ReadOptions` flag; the core
+crate forbids unsafe code, and only the `pixel-jpegls` feature links C code.
+
+The parser bounds sequence nesting (`ReadOptions::max_sequence_depth`, 128 items by default) and
+refuses to inflate a deflated data set past `ReadOptions::max_inflated_size` (one GiB by default);
+both are configurable, and zero or `usize::MAX` respectively disable them. An element's length is
+still bounded only by the input, and `read_from` buffers the whole stream. The file and
+encapsulated parsers are fuzzed in CI for a bounded time (see `fuzz/`), which is not a substitute
+for those limits. The crate is pre-1.0 and not ready for production use.
 
 ## License
 

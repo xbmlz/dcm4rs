@@ -7,7 +7,7 @@ To fetch and regenerate:
 
 ```bash
 curl -L -o data/part06.xml https://dicom.nema.org/medical/dicom/current/source/docbook/part06/part06.xml
-cargo run -p cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
+cargo run -p dcm4rs-cli --bin dictgen -- data/part06.xml dcm4rs/src/dictionary/generated.rs
 ```
 
 The generator locates its columns by the five headers `Tag` / `Name` / `Keyword` / `VR` / `VM`

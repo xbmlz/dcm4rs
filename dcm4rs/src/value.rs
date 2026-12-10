@@ -7,6 +7,7 @@ use crate::tag::Tag;
 /// crate encode little endian, while bytes read from a big-endian transfer syntax are stored
 /// as-is by the parser and decoded later through [`crate::Endian`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Value {
     /// No value (zero length).
     #[default]

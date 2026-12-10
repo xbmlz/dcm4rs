@@ -48,6 +48,8 @@ pub(crate) struct Reader<'a> {
     duplicates: Vec<Tag>,
     /// Elements whose values were skipped for reaching [`ReadOptions::defer_size`].
     deferred: Vec<DeferredElement>,
+    /// Sequence items currently being read, for [`ReadOptions::max_sequence_depth`].
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -71,6 +73,7 @@ impl<'a> Reader<'a> {
             options,
             duplicates: Vec::new(),
             deferred: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -280,6 +283,21 @@ impl<'a> Reader<'a> {
     }
 
     fn read_item_body_inner(&mut self, length: u32) -> Result<DataSet> {
+        let limit = self.options.max_sequence_depth;
+        if limit != 0 && self.depth >= limit {
+            return Err(Error::InvalidData {
+                offset: self.position,
+                reason: "sequence nesting exceeds the configured limit",
+            });
+        }
+        self.depth += 1;
+        let item = self.read_item_body_at_depth(length);
+        self.depth -= 1;
+        item
+    }
+
+    /// The body of one item, with the depth guard already applied by the caller.
+    fn read_item_body_at_depth(&mut self, length: u32) -> Result<DataSet> {
         if length == UNDEFINED_LENGTH {
             let item = self.read_data_set(self.data.len(), true)?;
             self.expect_delimiter(ITEM_DELIMITER, "missing item delimiter")?;
@@ -570,12 +588,30 @@ impl DataSet {
         if syntax == TransferSyntax::DeflatedExplicitVrLittleEndian {
             let mut decoder = flate2::read::DeflateDecoder::new(bytes);
             let mut inflated = Vec::new();
-            decoder
-                .read_to_end(&mut inflated)
-                .map_err(|_| Error::InvalidData {
-                    offset: 0,
-                    reason: "deflate: invalid compressed data",
-                })?;
+            let limit = options.max_inflated_size;
+            if limit == usize::MAX {
+                decoder
+                    .read_to_end(&mut inflated)
+                    .map_err(|_| Error::InvalidData {
+                        offset: 0,
+                        reason: "deflate: invalid compressed data",
+                    })?;
+            } else {
+                decoder
+                    .by_ref()
+                    .take(limit as u64 + 1)
+                    .read_to_end(&mut inflated)
+                    .map_err(|_| Error::InvalidData {
+                        offset: 0,
+                        reason: "deflate: invalid compressed data",
+                    })?;
+                if inflated.len() > limit {
+                    return Err(Error::InvalidData {
+                        offset: 0,
+                        reason: "deflate: inflated data exceeds the configured limit",
+                    });
+                }
+            }
             let mut reader = Reader::new_with(
                 &inflated,
                 TransferSyntax::ExplicitVrLittleEndian,

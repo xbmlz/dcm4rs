@@ -97,7 +97,7 @@ impl DataSet {
 
 /// Reject a group that cannot be private.
 fn validate_group(group: u16) -> Result<()> {
-    if group % 2 == 0 {
+    if group.is_multiple_of(2) {
         return Err(Error::InvalidTag(format!(
             "{group:04X} is not a private group: private groups are odd (PS3.5, 7.8.1)"
         )));

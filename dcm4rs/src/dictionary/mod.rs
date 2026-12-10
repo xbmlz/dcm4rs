@@ -8,6 +8,7 @@ use crate::{Tag, Vr};
 /// The VR declared by the dictionary; a few elements are ambiguous and need context (neighbouring
 /// attributes) to decide.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum VrDef {
     /// A single, definite VR.
     Fixed(Vr),
