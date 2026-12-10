@@ -52,7 +52,7 @@ pub fn fragment_frame(frame: &[u8], nr_fragments: usize) -> Result<Vec<Vec<u8>>>
         )));
     }
     let mut length = frame.len() / nr_fragments;
-    if length % 2 != 0 {
+    if !length.is_multiple_of(2) {
         length += 1;
     }
     let mut fragments = Vec::with_capacity(nr_fragments);
@@ -62,7 +62,7 @@ pub fn fragment_frame(frame: &[u8], nr_fragments: usize) -> Result<Vec<Vec<u8>>>
         fragments.push(frame[start..end].to_vec());
     }
     let mut last = frame[length * (nr_fragments - 1)..].to_vec();
-    if last.len() % 2 != 0 {
+    if !last.len().is_multiple_of(2) {
         last.push(0);
     }
     fragments.push(last);
@@ -199,7 +199,7 @@ pub fn parse_basic_offsets(value: &[u8], endian: Endian) -> Result<(Vec<u32>, us
             "The encapsulated pixel data ends before the Basic Offset Table length".to_owned(),
         )
     })? as usize;
-    if length % 4 != 0 {
+    if !length.is_multiple_of(4) {
         return Err(Error::InvalidPixelData(
             "The length of the Basic Offset Table item is not a multiple of 4".to_owned(),
         ));
@@ -212,7 +212,9 @@ pub fn parse_basic_offsets(value: &[u8], endian: Endian) -> Result<(Vec<u32>, us
         ))
     })?;
     let offsets = data
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| endian.u32([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect();
     Ok((offsets, end))

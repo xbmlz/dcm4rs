@@ -6,6 +6,7 @@ use crate::vr::Vr;
 
 /// Errors the data model and the encoders can produce.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// The tag text could not be parsed.
     InvalidTag(String),

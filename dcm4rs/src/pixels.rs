@@ -74,6 +74,7 @@ pub enum PlanarConfiguration {
 
 /// The photometric interpretation of the pixel data (`(0028,0004)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PhotometricInterpretation {
     /// `MONOCHROME1`: minimum value is white.
     Monochrome1,
@@ -341,7 +342,9 @@ impl DataSet {
             )));
         }
         let offsets: Vec<usize> = basic_offset_table
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize)
             .collect();
         // The offsets are measured from the first fragment's item tag, so each fragment
@@ -700,7 +703,7 @@ impl DicomFile {
         data: Vec<u8>,
     ) -> Result<()> {
         let frame_size = descriptor.stored_frame_size();
-        if frame_size == 0 || data.len() % frame_size != 0 {
+        if frame_size == 0 || !data.len().is_multiple_of(frame_size) {
             return Err(Error::InvalidPixelData(format!(
                 "{} bytes do not divide into frames of {frame_size} bytes",
                 data.len()

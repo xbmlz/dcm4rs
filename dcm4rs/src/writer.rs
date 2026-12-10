@@ -159,7 +159,7 @@ fn is_waveform_ob_ow_tag(tag: Tag) -> bool {
 
 fn is_overlay_data_tag(tag: Tag) -> bool {
     let group = tag.group();
-    (0x6000..=0x601E).contains(&group) && group % 2 == 0 && tag.element() == 0x3000
+    (0x6000..=0x601E).contains(&group) && group.is_multiple_of(2) && tag.element() == 0x3000
 }
 
 /// Append the encoded elements of `set` to `out`.

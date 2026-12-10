@@ -32,6 +32,21 @@ pub struct ReadOptions {
     /// all at once.
     pub defer_size: usize,
 
+    /// Stop reading after this many nested sequence items.
+    ///
+    /// The limit bounds the parser's recursion: a crafted stream of sequences nested thousands
+    /// of items deep would otherwise exhaust the stack. 128 is far beyond the nesting the
+    /// standard uses in practice. Zero disables the limit.
+    pub max_sequence_depth: usize,
+
+    /// Refuse to inflate a deflated data set beyond this many bytes.
+    ///
+    /// A DEFLATE stream can expand far beyond its compressed size, so a small file can demand
+    /// an enormous allocation before it is even parsed. One GiB is well above the data sets the
+    /// deflated transfer syntax is used for in practice; [`usize::MAX`] disables the limit for a
+    /// source you trust.
+    pub max_inflated_size: usize,
+
     /// Read a byte stream that carries no Part 10 preamble and `DICM` prefix as a bare data set,
     /// the way pydicom's `dcmread(..., force=True)` does.
     ///
@@ -50,6 +65,8 @@ impl Default for ReadOptions {
         Self {
             lenient_undefined_length: false,
             defer_size: 0,
+            max_sequence_depth: 128,
+            max_inflated_size: 1 << 30,
             no_preamble: false,
             assumed_syntax: TransferSyntax::ImplicitVrLittleEndian,
         }

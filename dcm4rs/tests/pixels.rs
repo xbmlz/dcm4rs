@@ -569,8 +569,10 @@ fn jpeg_extended_12bit_decodes() {
     let decoded = file.decode_frame(0).expect("decode a 12-bit JPEG");
     assert_eq!(decoded.len(), usize::from(width) * usize::from(height) * 2);
     let values: Vec<u16> = decoded
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     assert!(
         values.iter().all(|value| *value <= 4095),

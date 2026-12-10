@@ -1,0 +1,26 @@
+[package]
+name = "dcm4rs-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dcm4rs = { path = "../dcm4rs", default-features = false }
+
+[[bin]]
+name = "parse_file"
+path = "fuzz_targets/parse_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_encaps"
+path = "fuzz_targets/parse_encaps.rs"
+test = false
+doc = false
+bench = false

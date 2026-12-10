@@ -6,6 +6,7 @@ use crate::endian::Endian;
 
 /// A DICOM transfer syntax.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum TransferSyntax {
     /// Implicit VR Little Endian (`1.2.840.10008.1.2`); the VR of every element comes from the
     /// data dictionary instead of the stream.

@@ -157,7 +157,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 2, self.vr)?;
         Ok(bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| endian.i16([chunk[0], chunk[1]]))
             .collect())
     }
@@ -168,7 +170,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 2, self.vr)?;
         Ok(bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|chunk| endian.u16([chunk[0], chunk[1]]))
             .collect())
     }
@@ -179,7 +183,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 4, self.vr)?;
         Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| endian.i32([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect())
     }
@@ -190,7 +196,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 4, self.vr)?;
         Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| endian.u32([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect())
     }
@@ -201,8 +209,10 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 8, self.vr)?;
         Ok(bytes
-            .chunks_exact(8)
-            .map(|chunk| endian.i64(chunk.try_into().expect("8-byte slice")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| endian.i64(*chunk))
             .collect())
     }
 
@@ -212,8 +222,10 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 8, self.vr)?;
         Ok(bytes
-            .chunks_exact(8)
-            .map(|chunk| endian.u64(chunk.try_into().expect("8-byte slice")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| endian.u64(*chunk))
             .collect())
     }
 
@@ -223,7 +235,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 4, self.vr)?;
         Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| endian.f32([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect())
     }
@@ -234,8 +248,10 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 8, self.vr)?;
         Ok(bytes
-            .chunks_exact(8)
-            .map(|chunk| endian.f64(chunk.try_into().expect("8-byte slice")))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| endian.f64(*chunk))
             .collect())
     }
 
@@ -245,7 +261,9 @@ impl Element {
         let bytes = self.raw_value();
         check_unit(bytes.len(), 4, self.vr)?;
         Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|chunk| {
                 Tag::new(
                     endian.u16([chunk[0], chunk[1]]),
@@ -325,7 +343,7 @@ fn transcode_bytes(bytes: &[u8], vr: Vr) -> Result<Vec<u8>> {
     let Some(unit) = transcode_unit(vr) else {
         return Ok(bytes.to_vec());
     };
-    if bytes.len() % unit != 0 {
+    if !bytes.len().is_multiple_of(unit) {
         return Err(Error::WrongLength {
             vr,
             len: bytes.len(),
@@ -345,7 +363,7 @@ fn transcode_bytes(bytes: &[u8], vr: Vr) -> Result<Vec<u8>> {
 }
 
 fn check_unit(len: usize, unit: usize, vr: Vr) -> Result<()> {
-    if len % unit == 0 {
+    if len.is_multiple_of(unit) {
         Ok(())
     } else {
         Err(Error::WrongLength { vr, len, unit })

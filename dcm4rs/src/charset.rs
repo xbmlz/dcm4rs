@@ -23,6 +23,7 @@ mod jis0212;
 /// ISO_IR 6 (the default repertoire) and ISO_IR 100 are both decoded as ISO-8859-1, matching
 /// pydicom's `default_encoding` (pydicom/charset.py:20-31).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Charset {
     /// ISO_IR 6 (when no `(0008,0005)` is present) and ISO_IR 100, decoded as ISO-8859-1.
     #[default]
@@ -412,14 +413,14 @@ fn decode_jis0208(fragment: &[u8], charset: Charset) -> Result<String> {
 /// Decode JIS X 0212 bytes with the generated table (`tools/gen_jis0212.py`).
 fn decode_jis0212(bytes: &[u8], charset: Charset) -> Result<String> {
     let mut out = String::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0.iter() {
         let code = u16::from(pair[0]) << 8 | u16::from(pair[1]);
         match jis0212::JIS_X_0212.binary_search_by_key(&code, |(value, _)| *value) {
             Ok(index) => out.push(jis0212::JIS_X_0212[index].1),
             Err(_) => return Err(Error::InvalidText(charset.name().into_owned())),
         }
     }
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(Error::InvalidText(charset.name().into_owned()));
     }
     Ok(out)

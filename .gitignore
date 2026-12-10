@@ -2,3 +2,6 @@
 /.cache
 /data/*.xml
 .claude/
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

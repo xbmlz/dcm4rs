@@ -6,6 +6,32 @@
 
 - `dcm4rs-cli` now builds a `dcm4rs` binary (`info`, `dump`, `decompress`) and can be installed
   with `cargo install dcm4rs-cli`. The package was called `cli` and was not published.
+- Criterion benchmarks for reading, writing and iterating frames:
+  `cargo bench -p dcm4rs --bench io`.
+- A CI job that checks the workspace on the declared MSRV.
+- Fuzz targets for the file/data-set parsers and for encapsulated Pixel Data framing, run on
+  nightly in CI; see `fuzz/`.
+- `ReadOptions::max_sequence_depth` bounds parser recursion over nested sequences (128 by
+  default; zero disables the limit).
+- `ReadOptions::max_inflated_size` refuses to inflate a deflated data set past that many bytes
+  (one GiB by default; `usize::MAX` disables the limit).
+
+### Changed
+
+- The public enums that may gain variants are `#[non_exhaustive]`: `Error`, `Value`,
+  `TransferSyntax`, `Charset`, `PhotometricInterpretation`, `ColorSpace` and `VrDef`. Downstream
+  matches now need a wildcard arm.
+
+- The declared MSRV is Rust 1.88, up from 1.75. Current `encoding_rs` releases need 1.88 (Cargo
+  1.75 cannot even parse their edition-2024 manifests), and `oxiarc-jpeg` needs 1.85. The
+  separate 1.80 floor `pixel-jxl` had in 0.3.0 no longer matters.
+- `chunks_exact` calls with a constant size now use `as_chunks`, and manual modulo checks use
+  `is_multiple_of`; both are available from Rust 1.88 and clear the Rust 1.98 Clippy lints.
+
+### Fixed
+
+- `data/README.md` regenerates the dictionary through the `dcm4rs-cli` package; the command
+  still named the old `cli` package.
 
 ## 0.4.0 — 2026-11-19
 
