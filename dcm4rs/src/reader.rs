@@ -285,9 +285,9 @@ impl<'a> Reader<'a> {
     fn read_item_body_inner(&mut self, length: u32) -> Result<DataSet> {
         let limit = self.options.max_sequence_depth;
         if limit != 0 && self.depth >= limit {
-            return Err(Error::InvalidData {
-                offset: self.position,
-                reason: "sequence nesting exceeds the configured limit",
+            return Err(Error::LimitExceeded {
+                what: "sequence nesting",
+                limit,
             });
         }
         self.depth += 1;
@@ -606,9 +606,9 @@ impl DataSet {
                         reason: "deflate: invalid compressed data",
                     })?;
                 if inflated.len() > limit {
-                    return Err(Error::InvalidData {
-                        offset: 0,
-                        reason: "deflate: inflated data exceeds the configured limit",
+                    return Err(Error::LimitExceeded {
+                        what: "inflated data",
+                        limit,
                     });
                 }
             }

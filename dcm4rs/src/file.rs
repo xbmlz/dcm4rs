@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::dataset::DataSet;
@@ -119,9 +120,24 @@ impl DicomFile {
         options: ReadOptions,
     ) -> Result<Self> {
         let mut bytes = Vec::new();
-        reader
-            .read_to_end(&mut bytes)
-            .map_err(|err| Error::Io(err.to_string()))?;
+        let limit = options.max_stream_size;
+        if limit == usize::MAX {
+            reader
+                .read_to_end(&mut bytes)
+                .map_err(|err| Error::Io(err.to_string()))?;
+        } else {
+            reader
+                .by_ref()
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|err| Error::Io(err.to_string()))?;
+            if bytes.len() > limit {
+                return Err(Error::LimitExceeded {
+                    what: "stream size",
+                    limit,
+                });
+            }
+        }
         Self::read_with_options(&bytes, options)
     }
 

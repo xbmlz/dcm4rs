@@ -18,6 +18,7 @@ const NATIVE: [TransferSyntax; 3] = [
 
 fuzz_target!(|data: &[u8]| {
     let _ = DicomFile::read(data);
+    let _ = DicomFile::read_from(std::io::Cursor::new(data));
     let _ = DicomFile::read_with_options(
         data,
         ReadOptions {

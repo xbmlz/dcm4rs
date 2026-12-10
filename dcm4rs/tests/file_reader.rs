@@ -914,7 +914,7 @@ fn sequence_nesting_stops_at_the_depth_limit() {
 
     let error = DataSet::read(&bytes, EXPLICIT_LE).expect_err("default depth limit");
     match error {
-        Error::InvalidData { reason, .. } => assert!(reason.contains("nesting")),
+        Error::LimitExceeded { what, .. } => assert_eq!(what, "sequence nesting"),
         other => panic!("unexpected error: {other}"),
     }
 
@@ -957,8 +957,37 @@ fn inflated_data_stops_at_the_size_limit() {
     };
     let error = DicomFile::read_with_options(&bytes, options).expect_err("inflated size limit");
     match error {
-        Error::InvalidData { reason, .. } => assert!(reason.contains("inflated")),
+        Error::LimitExceeded { what, .. } => assert_eq!(what, "inflated data"),
         other => panic!("unexpected error: {other}"),
     }
     DicomFile::read(&bytes).expect("the default limit admits it");
+}
+
+/// A streamed read stops before buffering more than [`ReadOptions::max_stream_size`].
+#[test]
+fn streamed_reads_stop_at_the_size_limit() {
+    let mut set = DataSet::new();
+    set.set_string(tag(0x0008, 0x0016), Vr::Ui, "1.2.840.10008.5.1.4.1.1.2");
+    set.set_string(tag(0x0008, 0x0018), Vr::Ui, "1.2.3.4.5");
+    set.set(
+        tag(0x7FE0, 0x0010),
+        Vr::Ob,
+        Value::from_bytes(vec![0u8; 256]),
+    );
+    let bytes = DicomFile::new(set, EXPLICIT_LE)
+        .expect("file")
+        .write()
+        .expect("bytes");
+
+    let options = ReadOptions {
+        max_stream_size: 64,
+        ..ReadOptions::default()
+    };
+    let error = DicomFile::read_from_with_options(std::io::Cursor::new(bytes.clone()), options)
+        .expect_err("stream size limit");
+    match error {
+        Error::LimitExceeded { what, .. } => assert_eq!(what, "stream size"),
+        other => panic!("unexpected error: {other}"),
+    }
+    DicomFile::read_from(std::io::Cursor::new(bytes)).expect("the default limit admits it");
 }

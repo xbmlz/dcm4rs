@@ -234,8 +234,10 @@ cargo fmt --all -- --check
 
 CI runs formatting and lint checks, runs the suites under `cargo-llvm-cov` and uploads the LCOV
 report to Codecov (add a `CODECOV_TOKEN` repository secret; upload failures do not block CI). A
-nightly job fuzzes the file and encapsulated-data parsers; run the same targets locally with
-`cargo install cargo-fuzz` and `cargo +nightly fuzz run parse_file` from `fuzz/`.
+nightly job fuzzes the file and encapsulated-data parsers from a generated seed corpus. To run
+the same targets locally, install `cargo-fuzz`, write the seeds with
+`cargo run -p dcm4rs --no-default-features --example make_fuzz_seeds`, and run
+`cargo +nightly fuzz run parse_file` from `fuzz/`.
 The test modules mirror *pydicom*'s, one file per module, so behaviour can be compared module by
 module.
 
@@ -299,12 +301,13 @@ Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by 
 The reader is strict by default and every relaxation is an opt-in `ReadOptions` flag; the core
 crate forbids unsafe code, and only the `pixel-jpegls` feature links C code.
 
-The parser bounds sequence nesting (`ReadOptions::max_sequence_depth`, 128 items by default) and
-refuses to inflate a deflated data set past `ReadOptions::max_inflated_size` (one GiB by default);
-both are configurable, and zero or `usize::MAX` respectively disable them. An element's length is
-still bounded only by the input, and `read_from` buffers the whole stream. The file and
-encapsulated parsers are fuzzed in CI for a bounded time (see `fuzz/`), which is not a substitute
-for those limits. The crate is pre-1.0 and not ready for production use.
+The parser bounds sequence nesting (`ReadOptions::max_sequence_depth`, 128 items by default),
+refuses to inflate a deflated data set past `ReadOptions::max_inflated_size` (one GiB by default)
+and refuses to buffer a streamed input past `ReadOptions::max_stream_size` (one GiB by default);
+all three are configurable, and zero or `usize::MAX` respectively disable them. An element's
+length is still bounded only by the input. The file and encapsulated parsers are fuzzed in CI
+from a generated seed corpus for a bounded time (see `fuzz/`), which is not a substitute for
+those limits. The crate is pre-1.0 and not ready for production use.
 
 ## License
 

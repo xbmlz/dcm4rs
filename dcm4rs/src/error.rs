@@ -66,6 +66,13 @@ pub enum Error {
     InvalidUid(String),
     /// The value does not satisfy the VR's own rules (PS3.5 6.2).
     InvalidValue(String),
+    /// A read exceeded a limit configured in [`crate::ReadOptions`].
+    LimitExceeded {
+        /// What the limit applies to, such as `sequence nesting`.
+        what: &'static str,
+        /// The configured value.
+        limit: usize,
+    },
     /// A file could not be read from disk.
     Io(String),
 }
@@ -118,6 +125,9 @@ impl fmt::Display for Error {
             Self::InvalidPixelData(message) => write!(f, "invalid pixel data: {message}"),
             Self::InvalidUid(value) => write!(f, "invalid UID: {value}"),
             Self::InvalidValue(message) => write!(f, "invalid value: {message}"),
+            Self::LimitExceeded { what, limit } => {
+                write!(f, "{what} exceeds the configured limit ({limit})")
+            }
             Self::Io(message) => write!(f, "I/O error: {message}"),
         }
     }

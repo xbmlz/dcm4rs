@@ -47,6 +47,13 @@ pub struct ReadOptions {
     /// source you trust.
     pub max_inflated_size: usize,
 
+    /// Refuse to buffer a byte stream larger than this many bytes.
+    ///
+    /// [`DicomFile::read_from`](crate::DicomFile::read_from) keeps the whole stream in memory
+    /// before parsing it, so a network peer could otherwise make it allocate without bound. One
+    /// GiB is well above the files usually held in memory; [`usize::MAX`] disables the limit.
+    pub max_stream_size: usize,
+
     /// Read a byte stream that carries no Part 10 preamble and `DICM` prefix as a bare data set,
     /// the way pydicom's `dcmread(..., force=True)` does.
     ///
@@ -67,6 +74,7 @@ impl Default for ReadOptions {
             defer_size: 0,
             max_sequence_depth: 128,
             max_inflated_size: 1 << 30,
+            max_stream_size: 1 << 30,
             no_preamble: false,
             assumed_syntax: TransferSyntax::ImplicitVrLittleEndian,
         }
