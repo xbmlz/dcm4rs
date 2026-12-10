@@ -642,4 +642,63 @@ mod tests {
         }
         handle.join().expect("server thread");
     }
+
+    const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
+
+    fn context(id: u8, transfer_syntax: &str) -> PresentationContext {
+        PresentationContext {
+            id,
+            abstract_syntax: String::new(),
+            transfer_syntaxes: vec![transfer_syntax.to_owned()],
+            result: CONTEXT_ACCEPTED,
+        }
+    }
+
+    #[test]
+    fn a_store_without_an_accepted_context_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![accepted_context()])).expect("accept");
+        });
+        let mut scu = Scu::connect(addr, &ScuConfig::default()).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("accepted no context")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_store_with_an_encapsulated_transfer_syntax_is_reported() {
+        let encapsulated = "1.2.840.10008.1.2.4.50";
+        let (addr, handle) = fake_server(move |stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![context(3, encapsulated)])).expect("accept");
+        });
+        let proposals = [ContextProposal::new(3, CT, &[encapsulated])];
+        let mut scu =
+            Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("only uncompressed")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_store_with_an_unknown_transfer_syntax_is_reported() {
+        let unknown = "1.2.3";
+        let (addr, handle) = fake_server(move |stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![context(3, unknown)])).expect("accept");
+        });
+        let proposals = [ContextProposal::new(3, CT, &[unknown])];
+        let mut scu =
+            Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("unknown transfer syntax")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
 }

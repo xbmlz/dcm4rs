@@ -77,3 +77,40 @@ fn c_store_round_trip() {
         "STORE^TEST"
     );
 }
+
+struct FailingHandler;
+
+impl ScpHandler for FailingHandler {
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+        abstract_syntax == CT
+    }
+
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+        abstract_syntax == CT && transfer_syntax == EXPLICIT_LE
+    }
+
+    fn store(&self, _request: StoreRequest<'_>) -> dcm4rs_net::Result<StoreResponse> {
+        Err(dcm4rs_net::Error::Dimse("refusing the store".to_owned()))
+    }
+}
+
+#[test]
+fn a_handler_failure_is_returned_as_status() {
+    let scp = Scp::bind_with(
+        "127.0.0.1:0",
+        ScpConfig::default(),
+        Arc::new(FailingHandler),
+    )
+    .expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let server = thread::spawn(move || scp.serve_one());
+
+    let proposals = [ContextProposal::new(3, CT, &[EXPLICIT_LE])];
+    let mut scu =
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+    let response = scu.store(CT, INSTANCE, &DataSet::new()).expect("store");
+    assert!(!response.is_success());
+    assert_eq!(response.status, 0xC000);
+    scu.release().expect("release");
+    server.join().expect("server thread").expect("serve");
+}

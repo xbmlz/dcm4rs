@@ -196,3 +196,56 @@ pub(crate) fn encode(set: &DataSet) -> Result<Vec<u8>> {
     out.extend_from_slice(&body);
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_command_round_trips() {
+        let command = store_request("1.2.3", "1.2.3.4", 7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::Store {
+                message_id,
+                sop_class,
+                sop_instance,
+                has_data,
+            } => {
+                assert_eq!(message_id, 7);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "1.2.3.4");
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let response = store_response("1.2.3", "1.2.3.4", 7, 0x0000).expect("response");
+        assert_eq!(check_store_response(&response, 7).expect("check"), 0x0000);
+    }
+
+    #[test]
+    fn a_wrong_store_response_is_rejected() {
+        let response = echo_response(7).expect("echo response");
+        assert!(matches!(
+            check_store_response(&response, 7),
+            Err(Error::Dimse(_))
+        ));
+
+        let response = store_response("1.2.3", "1.2.3.4", 7, 0).expect("store response");
+        assert!(matches!(
+            check_store_response(&response, 8),
+            Err(Error::Dimse(_))
+        ));
+    }
+
+    #[test]
+    fn an_unsupported_command_is_reported() {
+        let mut set = DataSet::new();
+        let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[0x0020]));
+        let command = encode(&set).expect("encode");
+        assert!(matches!(
+            parse_command(&command),
+            Ok(Command::Unsupported { field: 0x0020 })
+        ));
+    }
+}

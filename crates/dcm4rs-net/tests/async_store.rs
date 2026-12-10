@@ -82,3 +82,45 @@ async fn c_store_round_trip_async() {
         "STORE^TEST"
     );
 }
+
+struct FailingHandler;
+
+impl ScpHandler for FailingHandler {
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+        abstract_syntax == CT
+    }
+
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+        abstract_syntax == CT && transfer_syntax == EXPLICIT_LE
+    }
+
+    fn store(&self, _request: StoreRequest<'_>) -> dcm4rs_net::Result<StoreResponse> {
+        Err(dcm4rs_net::Error::Dimse("refusing the store".to_owned()))
+    }
+}
+
+#[tokio::test]
+async fn a_handler_failure_is_returned_as_status_async() {
+    let scp = AsyncScp::bind_with(
+        "127.0.0.1:0",
+        ScpConfig::default(),
+        Arc::new(FailingHandler),
+    )
+    .await
+    .expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let server = tokio::spawn(async move { scp.serve_one().await });
+
+    let proposals = [ContextProposal::new(3, CT, &[EXPLICIT_LE])];
+    let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals)
+        .await
+        .expect("associate");
+    let response = scu
+        .store(CT, INSTANCE, &DataSet::new())
+        .await
+        .expect("store");
+    assert!(!response.is_success());
+    assert_eq!(response.status, 0xC000);
+    scu.release().await.expect("release");
+    server.await.expect("server task").expect("serve");
+}
