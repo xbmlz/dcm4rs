@@ -39,6 +39,7 @@ pub(crate) const N_GET_REQUEST: u16 = 0x0110;
 pub(crate) const N_GET_RESPONSE: u16 = 0x8110;
 pub(crate) const N_DELETE_REQUEST: u16 = 0x0150;
 pub(crate) const N_DELETE_RESPONSE: u16 = 0x8150;
+pub(crate) const C_CANCEL_REQUEST: u16 = 0x0FFF;
 pub(crate) const N_SET_REQUEST: u16 = 0x0120;
 pub(crate) const N_SET_RESPONSE: u16 = 0x8120;
 pub(crate) const N_ACTION_REQUEST: u16 = 0x0130;
@@ -56,6 +57,8 @@ pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
 pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
 pub(crate) const STATUS_WARNING: u16 = 0xB000;
 pub(crate) const STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS: u16 = 0xA702;
+/// Status of a final C-FIND-RSP whose operation the provider cancelled (PS3.7 Table E.1-1).
+pub(crate) const STATUS_CANCEL: u16 = 0xFE00;
 // (0000,0800) Command Data Set Type, PS3.7 Table E.1-1: 0x0101 means no data set follows,
 // 0x0102 means a data set follows.
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
@@ -134,6 +137,10 @@ pub(crate) enum Command {
         message_id: u16,
         sop_class: String,
         sop_instance: String,
+    },
+    Cancel {
+        /// The Message ID Being Responded To (0000,0120) of the operation being cancelled.
+        message_id: u16,
     },
     Unsupported {
         field: u16,
@@ -916,6 +923,24 @@ pub(crate) fn check_n_delete_response(command: &[u8], message_id: u16) -> Result
     check_n_response(command, message_id, N_DELETE_RESPONSE, "N-DELETE-RSP")
 }
 
+/// Build a C-CANCEL-RQ command set. It names the message it cancels and carries no data set
+/// (PS3.7 9.3.2.3).
+pub(crate) fn cancel_request(cancelled_message_id: u16) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_CANCEL_REQUEST]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[cancelled_message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    encode(&set)
+}
+
 /// The (0000,0800) value for a command set that is or is not followed by a data set.
 fn data_set_type(has_data: bool) -> u16 {
     if has_data {
@@ -1022,6 +1047,9 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             message_id: set.u16(MESSAGE_ID)?,
             sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
             sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
+        }),
+        C_CANCEL_REQUEST => Ok(Command::Cancel {
+            message_id: set.u16(MESSAGE_ID_BEING_RESPONDED_TO)?,
         }),
         C_FIND_REQUEST => Ok(Command::Find {
             message_id: set.u16(MESSAGE_ID)?,
@@ -1304,6 +1332,15 @@ mod tests {
                 assert_eq!(sop_class, "1.2.3");
                 assert_eq!(sop_instance, "2.25.1");
             }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cancel_request_round_trips() {
+        let command = cancel_request(7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::Cancel { message_id } => assert_eq!(message_id, 7),
             other => panic!("unexpected command: {other:?}"),
         }
     }
