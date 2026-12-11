@@ -227,7 +227,8 @@ See [data/README.md](data/README.md) for the source files.
 ## Networking
 
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
-C-STORE and C-FIND, as both requestor and provider. Two transports share the same protocol code:
+C-STORE, C-FIND and C-GET, as both requestor and provider. Two transports share the same protocol
+code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.
@@ -281,7 +282,9 @@ crate uses `std::net` and pulls in no async runtime. For many associations, spaw
 C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
 set over an accepted Storage presentation context. C-FIND queries go to `ScpHandler::find`, which
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
-returns the final status. C-GET and C-MOVE are not implemented yet, and the package stays
+returns the final status. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
+sub-operations over the association and `Scu::get` delivers each one to a store callback, then
+returns the status and sub-operation counts. C-MOVE is not implemented yet, and the package stays
 `publish = false` until the rest of the services land.
 
 ## Contributing
@@ -334,13 +337,13 @@ frame iteration, RLE Lossless, baseline
 JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit and 12-bit JPEG /
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
-The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE
-and C-FIND, as both requestor and provider.
+The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
+C-FIND and C-GET, as both requestor and provider.
 
 Not implemented yet:
 
-- C-GET and C-MOVE in `dcm4rs-net`, which currently provides association negotiation, C-ECHO,
-  C-STORE and C-FIND.
+- C-MOVE in `dcm4rs-net`, which currently provides association negotiation, C-ECHO, C-STORE,
+  C-FIND and C-GET.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

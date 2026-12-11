@@ -122,6 +122,46 @@ pub struct FindRequest<'a> {
     pub query: &'a DataSet,
 }
 
+/// A C-GET request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct GetRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The parsed identifier data set.
+    pub query: &'a DataSet,
+}
+
+/// One instance a [`ScpHandler`] returns for a C-GET.
+#[derive(Clone, Debug)]
+pub struct GetInstance {
+    /// SOP Class UID of the instance.
+    pub sop_class: String,
+    /// SOP Instance UID of the instance.
+    pub sop_instance: String,
+    /// The instance data set; it is encoded in the accepted transfer syntax before sending.
+    pub data: DataSet,
+}
+
+/// The final status and sub-operation counts of a C-GET.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetResult {
+    /// DIMSE status (PS3.7 C.4); `0x0000` is success.
+    pub status: u16,
+    /// Instances stored successfully.
+    pub completed: u16,
+    /// Instances that could not be stored.
+    pub failed: u16,
+    /// Instances stored with a warning.
+    pub warning: u16,
+}
+
+impl GetResult {
+    /// Whether the status is success.
+    pub fn is_success(&self) -> bool {
+        self.status == dimse::STATUS_SUCCESS
+    }
+}
+
 /// The status a [`ScpHandler`] returns for a C-STORE request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreResponse {
@@ -166,6 +206,12 @@ pub trait ScpHandler: Send + Sync {
     fn find(&self, request: FindRequest<'_>) -> Result<Vec<DataSet>> {
         let _ = request;
         Err(Error::Dimse("C-FIND is not supported".to_owned()))
+    }
+
+    /// Handle a C-GET request and return the instances to store. The default rejects it.
+    fn get(&self, request: GetRequest<'_>) -> Result<Vec<GetInstance>> {
+        let _ = request;
+        Err(Error::Dimse("C-GET is not supported".to_owned()))
     }
 }
 
