@@ -2229,6 +2229,146 @@ mod tests {
             .expect("write");
     }
 
+    const GET_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.2.2.3";
+    const CT_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.2";
+
+    struct GetScp;
+
+    impl ScpHandler for GetScp {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == GET_SOP_CLASS || abstract_syntax == CT_SOP_CLASS
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax) && transfer_syntax == "1.2.840.10008.1.2.1"
+        }
+
+        fn get(&self, request: GetRequest<'_>) -> Result<Vec<protocol::GetInstance>> {
+            let _ = request;
+            Ok(vec![protocol::GetInstance {
+                sop_class: CT_SOP_CLASS.to_owned(),
+                sop_instance: "2.25.1".to_owned(),
+                data: DataSet::new(),
+            }])
+        }
+    }
+
+    fn get_accepted() -> [AcceptedContext; 2] {
+        [
+            AcceptedContext {
+                id: 1,
+                abstract_syntax: GET_SOP_CLASS.to_owned(),
+                transfer_syntax: "1.2.840.10008.1.2.1".to_owned(),
+                scu_role: true,
+                scp_role: false,
+            },
+            AcceptedContext {
+                id: 3,
+                abstract_syntax: CT_SOP_CLASS.to_owned(),
+                transfer_syntax: "1.2.840.10008.1.2.1".to_owned(),
+                scu_role: true,
+                scp_role: false,
+            },
+        ]
+    }
+
+    async fn run_get(server: TcpStream) -> Result<GetResult> {
+        let mut server = server;
+        let config = ScpConfig::default();
+        let accepted = get_accepted();
+        let handler = GetScp;
+        let mut next = 100;
+        handle_get(
+            &mut server,
+            &config,
+            &handler,
+            &accepted,
+            dimse::RequestInvocation {
+                context_id: 1,
+                message_id: 7,
+                sop_class: GET_SOP_CLASS,
+                has_data: false,
+            },
+            &mut next,
+            TEST_TIMEOUT,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_c_get_release_during_a_sub_operation_is_reported() {
+        let (server, mut client) = peer_streams().await;
+        let task = tokio::spawn(run_get(server));
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store command");
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store data");
+        write_pdu(&mut client, &Pdu::ReleaseRequest, TEST_TIMEOUT)
+            .await
+            .expect("release");
+        assert!(task.await.expect("task").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_c_get_abort_during_a_sub_operation_is_reported() {
+        let (server, mut client) = peer_streams().await;
+        let task = tokio::spawn(run_get(server));
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store command");
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store data");
+        write_pdu(
+            &mut client,
+            &Pdu::Abort {
+                source: 1,
+                reason: 0,
+            },
+            TEST_TIMEOUT,
+        )
+        .await
+        .expect("abort");
+        assert!(task.await.expect("task").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_c_get_unexpected_pdu_during_a_sub_operation_is_reported() {
+        let (server, mut client) = peer_streams().await;
+        let task = tokio::spawn(run_get(server));
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store command");
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store data");
+        write_pdu(&mut client, &Pdu::ReleaseResponse, TEST_TIMEOUT)
+            .await
+            .expect("release response");
+        assert!(task.await.expect("task").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_c_get_store_response_on_the_wrong_context_is_reported() {
+        let (server, mut client) = peer_streams().await;
+        let task = tokio::spawn(run_get(server));
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store command");
+        let _ = read_pdu(&mut client, TEST_TIMEOUT)
+            .await
+            .expect("store data");
+        let response = dimse::store_response(CT_SOP_CLASS, "2.25.1", 100, dimse::STATUS_SUCCESS)
+            .expect("response");
+        let pdvs = protocol::command_pdvs(&response, MAX_PDU_LENGTH as usize, 5).expect("pdvs");
+        write_pdu(&mut client, &Pdu::PData(pdvs), TEST_TIMEOUT)
+            .await
+            .expect("write");
+        assert!(task.await.expect("task").is_err());
+    }
+
     #[tokio::test]
     async fn poll_cancel_reads_a_matching_cancel() {
         let (mut server, mut client) = peer_streams().await;
