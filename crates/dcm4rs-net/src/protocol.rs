@@ -1,4 +1,4 @@
-//! Transport-independent association negotiation, Verification and C-STORE helpers.
+//! Transport-independent association negotiation and DIMSE service helpers.
 
 use std::time::Duration;
 
@@ -131,7 +131,7 @@ pub struct GetRequest<'a> {
     pub query: &'a DataSet,
 }
 
-/// One instance a [`ScpHandler`] returns for a C-GET.
+/// One instance a [`ScpHandler`] returns for a C-GET or C-MOVE.
 #[derive(Clone, Debug)]
 pub struct GetInstance {
     /// SOP Class UID of the instance.
@@ -156,6 +156,48 @@ pub struct GetResult {
 }
 
 impl GetResult {
+    /// Whether the status is success.
+    pub fn is_success(&self) -> bool {
+        self.status == dimse::STATUS_SUCCESS
+    }
+}
+
+/// A C-MOVE request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct MoveRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The requested move destination AE title.
+    pub destination: &'a str,
+    /// The parsed identifier data set.
+    pub query: &'a DataSet,
+}
+
+/// The destination association and instances a [`ScpHandler`] returns for a C-MOVE.
+#[derive(Clone, Debug)]
+pub struct MoveAttempt {
+    /// Called AE title for the destination association.
+    pub destination_ae: String,
+    /// Destination TCP address, in `ToSocketAddrs` form.
+    pub destination_addr: String,
+    /// Instances to send as C-STORE sub-operations.
+    pub instances: Vec<GetInstance>,
+}
+
+/// The final status and sub-operation counts of a C-MOVE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveResult {
+    /// DIMSE status (PS3.7 C.4); `0x0000` is success.
+    pub status: u16,
+    /// Instances stored successfully at the destination.
+    pub completed: u16,
+    /// Instances that could not be stored.
+    pub failed: u16,
+    /// Instances stored with a warning.
+    pub warning: u16,
+}
+
+impl MoveResult {
     /// Whether the status is success.
     pub fn is_success(&self) -> bool {
         self.status == dimse::STATUS_SUCCESS
@@ -212,6 +254,12 @@ pub trait ScpHandler: Send + Sync {
     fn get(&self, request: GetRequest<'_>) -> Result<Vec<GetInstance>> {
         let _ = request;
         Err(Error::Dimse("C-GET is not supported".to_owned()))
+    }
+
+    /// Handle a C-MOVE request and return the destination and instances.
+    fn move_to(&self, request: MoveRequest<'_>) -> Result<MoveAttempt> {
+        let _ = request;
+        Err(Error::Dimse("C-MOVE is not supported".to_owned()))
     }
 }
 

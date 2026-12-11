@@ -1,4 +1,4 @@
-//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND and C-GET.
+//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND, C-GET and C-MOVE.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -11,6 +11,7 @@ pub(crate) const AFFECTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0002);
 pub(crate) const COMMAND_FIELD: Tag = Tag::new(0x0000, 0x0100);
 pub(crate) const MESSAGE_ID: Tag = Tag::new(0x0000, 0x0110);
 pub(crate) const MESSAGE_ID_BEING_RESPONDED_TO: Tag = Tag::new(0x0000, 0x0120);
+pub(crate) const MOVE_DESTINATION: Tag = Tag::new(0x0000, 0x0600);
 pub(crate) const PRIORITY: Tag = Tag::new(0x0000, 0x0700);
 pub(crate) const COMMAND_DATA_SET_TYPE: Tag = Tag::new(0x0000, 0x0800);
 pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
@@ -24,6 +25,8 @@ pub(crate) const C_STORE_REQUEST: u16 = 0x0001;
 pub(crate) const C_STORE_RESPONSE: u16 = 0x8001;
 pub(crate) const C_GET_REQUEST: u16 = 0x0010;
 pub(crate) const C_GET_RESPONSE: u16 = 0x8010;
+pub(crate) const C_MOVE_REQUEST: u16 = 0x0021;
+pub(crate) const C_MOVE_RESPONSE: u16 = 0x8021;
 pub(crate) const C_FIND_REQUEST: u16 = 0x0020;
 pub(crate) const C_FIND_RESPONSE: u16 = 0x8020;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
@@ -61,6 +64,12 @@ pub(crate) enum Command {
         sop_class: String,
         has_data: bool,
     },
+    Move {
+        message_id: u16,
+        sop_class: String,
+        destination: String,
+        has_data: bool,
+    },
     Unsupported {
         field: u16,
     },
@@ -88,6 +97,15 @@ pub(crate) struct RequestInvocation<'a> {
     pub(crate) context_id: u8,
     pub(crate) message_id: u16,
     pub(crate) sop_class: &'a str,
+    pub(crate) has_data: bool,
+}
+
+/// The fields of a C-MOVE-RQ a provider needs to answer it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MoveInvocation<'a> {
+    pub(crate) context_id: u8,
+    pub(crate) sop_class: &'a str,
+    pub(crate) destination: &'a str,
     pub(crate) has_data: bool,
 }
 
@@ -331,11 +349,87 @@ pub(crate) fn get_response(
 
 /// Validate a C-GET-RSP and return its status and sub-operation counts.
 pub(crate) fn check_get_response(command: &[u8], message_id: u16) -> Result<GetResponse> {
+    check_counted_response(command, message_id, C_GET_RESPONSE, "C-GET-RSP")
+}
+
+/// Build a C-MOVE-RQ command set. The identifier follows the command on the association.
+pub(crate) fn move_request(sop_class: &str, destination: &str, message_id: u16) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(MOVE_DESTINATION, Vr::Ae, Value::from_str(destination));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_MOVE_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(PRIORITY, Vr::Us, Value::from_u16s(&[PRIORITY_MEDIUM]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build a C-MOVE-RSP command set with the sub-operation counts.
+pub(crate) fn move_response(
+    sop_class: &str,
+    message_id: u16,
+    status: u16,
+    completed: u16,
+    failed: u16,
+    warning: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_MOVE_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    let _ = set.set(
+        NUMBER_OF_REMAINING_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[0]),
+    );
+    let _ = set.set(
+        NUMBER_OF_COMPLETED_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[completed]),
+    );
+    let _ = set.set(
+        NUMBER_OF_FAILED_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[failed]),
+    );
+    let _ = set.set(
+        NUMBER_OF_WARNING_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[warning]),
+    );
+    encode(&set)
+}
+
+/// Validate a C-MOVE-RSP and return its status and sub-operation counts.
+pub(crate) fn check_move_response(command: &[u8], message_id: u16) -> Result<GetResponse> {
+    check_counted_response(command, message_id, C_MOVE_RESPONSE, "C-MOVE-RSP")
+}
+
+fn check_counted_response(
+    command: &[u8],
+    message_id: u16,
+    expected: u16,
+    expected_name: &str,
+) -> Result<GetResponse> {
     let set = decode(command)?;
     let field = set.u16(COMMAND_FIELD)?;
-    if field != C_GET_RESPONSE {
+    if field != expected {
         return Err(Error::Dimse(format!(
-            "expected C-GET-RSP, got command field 0x{field:04X}"
+            "expected {expected_name}, got command field 0x{field:04X}"
         )));
     }
     let responded = set.u16(MESSAGE_ID_BEING_RESPONDED_TO)?;
@@ -383,6 +477,12 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
         C_GET_REQUEST => Ok(Command::Get {
             message_id: set.u16(MESSAGE_ID)?,
             sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        C_MOVE_REQUEST => Ok(Command::Move {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            destination: set.string(MOVE_DESTINATION)?.into_owned(),
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
         C_FIND_REQUEST => Ok(Command::Find {
@@ -481,6 +581,40 @@ mod tests {
         assert_eq!(response.failed, 1);
         assert_eq!(response.warning, 0);
         assert_eq!(command_field(&command).expect("field"), C_GET_REQUEST);
+    }
+
+    #[test]
+    fn a_move_command_round_trips() {
+        let command = move_request("1.2.3", "DEST", 9).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::Move {
+                message_id,
+                sop_class,
+                destination,
+                has_data,
+            } => {
+                assert_eq!(message_id, 9);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(destination, "DEST");
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let response = move_response("1.2.3", 9, STATUS_SUCCESS, 2, 1, 0).expect("response");
+        let response = check_move_response(&response, 9).expect("check");
+        assert_eq!(response.status, STATUS_SUCCESS);
+        assert_eq!(response.completed, 2);
+        assert_eq!(response.failed, 1);
+    }
+
+    #[test]
+    fn a_wrong_move_response_is_rejected() {
+        let response = get_response("1.2.3", 9, STATUS_SUCCESS, 0, 0, 0).expect("get response");
+        assert!(matches!(
+            check_move_response(&response, 9),
+            Err(Error::Dimse(_))
+        ));
     }
 
     #[test]
