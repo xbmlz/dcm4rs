@@ -3,6 +3,7 @@
 
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dcm4rs::uid::generate_uid;
 use dcm4rs::{DataSet, Tag};
@@ -128,6 +129,28 @@ impl Scu {
     where
         F: FnMut(&DataSet) -> Result<()>,
     {
+        self.find_core(sop_class, query, |dataset| {
+            on_response(dataset)?;
+            Ok(true)
+        })
+    }
+
+    /// Send C-FIND-RQ and invoke `keep_going` for each pending response.
+    ///
+    /// Returning `false` sends a C-CANCEL-RQ for the outstanding request (PS3.7 9.3.2.3) and
+    /// drains the responses the provider had already sent. The final status is the provider's
+    /// answer, which is `0xFE00` (Cancel) when it honoured the cancel.
+    pub fn find_until<F>(&mut self, sop_class: &str, query: &DataSet, keep_going: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<bool>,
+    {
+        self.find_core(sop_class, query, keep_going)
+    }
+
+    fn find_core<F>(&mut self, sop_class: &str, query: &DataSet, mut keep_going: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<bool>,
+    {
         let context = self
             .contexts
             .iter()
@@ -143,15 +166,22 @@ impl Scu {
         self.send_data(context_id, &query_bytes)?;
 
         let mut callback_error = None;
+        let mut cancelled = false;
         loop {
             let command = self.read_command(context_id)?;
             let response = dimse::parse_response(&command)?;
             if response.has_data {
                 let data = self.read_data(context_id)?;
                 let dataset = DataSet::read(&data, transfer_syntax)?;
-                if callback_error.is_none() {
-                    if let Err(error) = on_response(&dataset) {
-                        callback_error = Some(error);
+                if callback_error.is_none() && !cancelled {
+                    match keep_going(&dataset) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let cancel = dimse::cancel_request(message_id)?;
+                            self.send_command(context_id, &cancel)?;
+                            cancelled = true;
+                        }
+                        Err(error) => callback_error = Some(error),
                     }
                 }
             }
@@ -1077,6 +1107,11 @@ fn serve_commands(
                             },
                         )?;
                     }
+                    Command::Cancel { message_id } => {
+                        // A C-CANCEL for an operation that is not being processed is ignored
+                        // (PS3.7 9.3.2.3.4). A C-CANCEL during a C-FIND is read by that operation.
+                        let _ = message_id;
+                    }
                     Command::Unsupported { field } => {
                         return Err(Error::Dimse(format!(
                             "unsupported command field 0x{field:04X}"
@@ -1194,7 +1229,10 @@ fn handle_find(
         Ok(responses) => responses,
         Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
     };
-    for response in responses {
+    for (sent, response) in responses.into_iter().enumerate() {
+        if sent.is_multiple_of(CANCEL_CHECK_INTERVAL) && poll_cancel(stream, message_id)? {
+            return Ok(dimse::STATUS_CANCEL);
+        }
         let encoded = match protocol::encode_dataset(&response, transfer_syntax) {
             Ok(encoded) => encoded,
             Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
@@ -1203,7 +1241,65 @@ fn handle_find(
         send_command(stream, context_id, &command, config.max_pdu_length)?;
         send_data(stream, context_id, &encoded, config.max_pdu_length)?;
     }
+    if poll_cancel(stream, message_id)? {
+        return Ok(dimse::STATUS_CANCEL);
+    }
     Ok(dimse::STATUS_SUCCESS)
+}
+
+/// How many pending C-FIND responses a provider sends between checks for a C-CANCEL.
+const CANCEL_CHECK_INTERVAL: usize = 16;
+
+/// How long a provider waits for a C-CANCEL when it checks between pending responses.
+const CANCEL_POLL_TIMEOUT: Duration = Duration::from_millis(2);
+
+/// Whether a C-CANCEL-RQ for `message_id` has arrived.
+///
+/// The read is given at most [`CANCEL_POLL_TIMEOUT`]. A timeout leaves the stream usable as
+/// long as no bytes had arrived; if data was arriving at the boundary the association is
+/// already ambiguous, and the error surfaces on the next read.
+fn poll_cancel(stream: &mut TcpStream, message_id: u16) -> Result<bool> {
+    let previous = stream.read_timeout()?;
+    stream.set_read_timeout(Some(CANCEL_POLL_TIMEOUT))?;
+    let pdu = read_pdu(stream);
+    let _ = stream.set_read_timeout(previous);
+    let pdu = match pdu {
+        Ok(pdu) => pdu,
+        Err(Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Ok(false)
+        }
+        Err(error) => return Err(error),
+    };
+    match pdu {
+        Pdu::PData(pdvs) => {
+            let (command, _) = read_command_pdvs(stream, pdvs)?;
+            match dimse::parse_command(&command)? {
+                Command::Cancel {
+                    message_id: cancelled,
+                } => Ok(cancelled == message_id),
+                other => Err(Error::Dimse(format!(
+                    "unexpected command while sending C-FIND responses: {other:?}"
+                ))),
+            }
+        }
+        Pdu::ReleaseRequest => {
+            let _ = write_pdu(stream, &Pdu::ReleaseResponse);
+            Err(Error::Dimse(
+                "the peer released the association during a request".to_owned(),
+            ))
+        }
+        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
+            "the peer aborted (source {source}, reason {reason})"
+        ))),
+        other => Err(Error::Pdu(format!(
+            "unexpected PDU while sending C-FIND responses: {other:?}"
+        ))),
+    }
 }
 
 fn handle_get(
@@ -1819,6 +1915,90 @@ mod tests {
         StorageCommitmentFailure, APPLICATION_CONTEXT, CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED,
         CONTEXT_ACCEPTED, IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
     };
+
+    fn peer_streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        (server, client)
+    }
+
+    fn write_command(stream: &mut TcpStream, command: &[u8]) {
+        let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
+        write_pdu(stream, &Pdu::PData(pdvs)).expect("write");
+    }
+
+    #[test]
+    fn poll_cancel_reads_a_matching_cancel() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::cancel_request(7).expect("request"));
+        assert!(poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_ignores_a_cancel_for_another_message() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::cancel_request(8).expect("request"));
+        assert!(!poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_reports_nothing_when_the_socket_is_quiet() {
+        let (mut server, _client) = peer_streams();
+        assert!(!poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_rejects_another_command() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::echo_request(3).expect("request"));
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_answers_a_release_request() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(&mut client, &Pdu::ReleaseRequest).expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_rejects_an_abort() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(
+            &mut client,
+            &Pdu::Abort {
+                source: 1,
+                reason: 0,
+            },
+        )
+        .expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_rejects_an_unexpected_pdu() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(&mut client, &Pdu::ReleaseResponse).expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn a_stray_cancel_is_ignored() {
+        let (mut server, mut client) = peer_streams();
+        let thread = std::thread::spawn(move || {
+            let config = ScpConfig::default();
+            serve_commands(&mut server, &config, &[], &()).expect("serve");
+        });
+        write_command(&mut client, &dimse::cancel_request(3).expect("request"));
+        write_pdu(&mut client, &Pdu::ReleaseRequest).expect("write");
+        match read_pdu(&mut client).expect("response") {
+            Pdu::ReleaseResponse => {}
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+        thread.join().expect("server thread");
+    }
 
     struct CommitHandler {
         fail: bool,
