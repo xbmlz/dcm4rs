@@ -20,6 +20,8 @@
   `AsyncScp` for sharing a runtime with a web framework. The package is not published.
 - A-ASSOCIATE SCP/SCU Role Selection (`ContextProposal::new_with_roles`), so a provider can send
   the Storage Commitment N-EVENT-REPORT on the requestor's association.
+- `ScuConfig::max_pdu_length` sets the maximum PDU length the requestor advertises it can receive
+  in the A-ASSOCIATE-RQ user information (default 16 KiB).
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.

@@ -1548,6 +1548,7 @@ async fn handle_move(
         calling_ae: "DCM4RS_SCP".to_owned(),
         called_ae: attempt.destination_ae.clone(),
         timeout: config.timeout,
+        max_pdu_length: config.max_pdu_length,
     };
     let mut proposals: Vec<ContextProposal> = Vec::new();
     for instance in &attempt.instances {
