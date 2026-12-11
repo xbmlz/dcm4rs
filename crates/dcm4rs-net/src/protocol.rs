@@ -49,6 +49,9 @@ pub struct ScuConfig {
     pub called_ae: String,
     /// Socket read and write timeout; `None` waits forever.
     pub timeout: Option<Duration>,
+    /// Maximum PDU length this requestor advertises it can receive in the A-ASSOCIATE-RQ user
+    /// information (PS3.8 9.3.2.3).
+    pub max_pdu_length: u32,
 }
 
 impl Default for ScuConfig {
@@ -57,6 +60,7 @@ impl Default for ScuConfig {
             calling_ae: "DCM4RS_SCU".to_owned(),
             called_ae: "ANY-SCP".to_owned(),
             timeout: Some(DEFAULT_TIMEOUT),
+            max_pdu_length: MAX_PDU_LENGTH,
         }
     }
 }
@@ -562,7 +566,7 @@ pub(crate) fn associate_request_with_contexts(
                 scp: context.scp_role,
             })
             .collect(),
-        max_pdu_length: MAX_PDU_LENGTH,
+        max_pdu_length: config.max_pdu_length,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
     })
@@ -1062,6 +1066,19 @@ mod tests {
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
         assert_eq!(max_pdu_length, 4096);
+    }
+
+    #[test]
+    fn the_associate_request_carries_the_configured_maximum() {
+        let config = ScuConfig {
+            max_pdu_length: 4096,
+            ..ScuConfig::default()
+        };
+        let proposals = [verification_context()];
+        match associate_request_with_contexts(&config, &proposals) {
+            Pdu::AssociateRequest(request) => assert_eq!(request.max_pdu_length, 4096),
+            other => panic!("unexpected PDU: {other:?}"),
+        }
     }
 
     #[test]
