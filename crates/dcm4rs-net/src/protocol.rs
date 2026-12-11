@@ -7,7 +7,8 @@ use dcm4rs::{DataSet, DicomFile, Tag, TransferSyntax, Vr};
 use crate::dimse;
 use crate::error::{Error, Result};
 use crate::pdu::{
-    Associate, Pdu, Pdv, PresentationContext, RoleSelection, UserIdentity as PduUserIdentity,
+    Associate, AsyncOperationsWindow as PduAsyncWindow, Pdu, Pdv, PresentationContext,
+    RoleSelection, SopClassExtended as PduSopClassExtended, UserIdentity as PduUserIdentity,
     UserIdentityResponse as PduUserIdentityResponse,
 };
 
@@ -113,6 +114,34 @@ pub struct UserIdentityResponse {
     pub response: Vec<u8>,
 }
 
+/// The Asynchronous Operations Window (PS3.8 D.3.3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsyncOperationsWindow {
+    /// Maximum number of operations the sender may invoke asynchronously.
+    pub invoked: u16,
+    /// Maximum number of operations the sender may perform asynchronously.
+    pub performed: u16,
+}
+
+/// One SOP Class Extended Negotiation (PS3.8 D.3.3.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SopClassExtendedNegotiation {
+    /// The SOP Class UID.
+    pub sop_class: String,
+    /// Service Class Application Information.
+    pub information: Vec<u8>,
+}
+
+/// What the provider granted in an A-ASSOCIATE-AC.
+#[derive(Clone, Debug, Default)]
+pub struct Negotiation {
+    pub(crate) contexts: Vec<AcceptedContext>,
+    pub(crate) max_pdu_length: usize,
+    pub(crate) async_operations_window: Option<AsyncOperationsWindow>,
+    pub(crate) sop_class_extended: Vec<SopClassExtendedNegotiation>,
+    pub(crate) user_identity_response: Option<UserIdentityResponse>,
+}
+
 /// Configuration for a Verification requestor.
 #[derive(Clone, Debug)]
 pub struct ScuConfig {
@@ -125,6 +154,11 @@ pub struct ScuConfig {
     /// Maximum PDU length this requestor advertises it can receive in the A-ASSOCIATE-RQ user
     /// information (PS3.8 9.3.2.3).
     pub max_pdu_length: u32,
+    /// Asynchronous Operations Window proposed in the A-ASSOCIATE-RQ (PS3.8 D.3.3.3); `None`
+    /// proposes none, which means synchronous operations only.
+    pub async_operations_window: Option<AsyncOperationsWindow>,
+    /// SOP Class Extended Negotiations proposed in the A-ASSOCIATE-RQ (PS3.8 D.3.3.5).
+    pub sop_class_extended: Vec<SopClassExtendedNegotiation>,
     /// User identity presented in the A-ASSOCIATE-RQ (PS3.8 9.3.3.7); `None` sends none.
     pub user_identity: Option<UserIdentity>,
 }
@@ -136,6 +170,8 @@ impl Default for ScuConfig {
             called_ae: "ANY-SCP".to_owned(),
             timeout: Some(DEFAULT_TIMEOUT),
             max_pdu_length: MAX_PDU_LENGTH,
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
         }
     }
@@ -525,6 +561,24 @@ pub trait ScpHandler: Send + Sync {
         })
     }
 
+    /// Answer the Asynchronous Operations Window proposed by the requestor, or `None` to grant
+    /// synchronous operations only. The default is `None`.
+    fn async_operations_window(
+        &self,
+        proposed: Option<AsyncOperationsWindow>,
+    ) -> Option<AsyncOperationsWindow> {
+        let _ = proposed;
+        None
+    }
+
+    /// Answer a SOP Class Extended Negotiation proposed by the requestor with the Service Class
+    /// Application Information to return, or `None` when the SOP Class does not use extended
+    /// negotiation. The default is `None`.
+    fn sop_class_extended(&self, sop_class: &str, information: &[u8]) -> Option<Vec<u8>> {
+        let _ = (sop_class, information);
+        None
+    }
+
     /// Report which instances of a Storage Commitment request could not be committed. The
     /// default commits every instance.
     fn storage_commitment(
@@ -654,6 +708,18 @@ pub(crate) fn associate_request_with_contexts(
                 scp: context.scp_role,
             })
             .collect(),
+        async_operations_window: config.async_operations_window.map(|window| PduAsyncWindow {
+            invoked: window.invoked,
+            performed: window.performed,
+        }),
+        sop_class_extended: config
+            .sop_class_extended
+            .iter()
+            .map(|extended| PduSopClassExtended {
+                sop_class: extended.sop_class.clone(),
+                information: extended.information.clone(),
+            })
+            .collect(),
         user_identity: config
             .user_identity
             .as_ref()
@@ -765,12 +831,37 @@ pub(crate) fn accept_association(
         }
     });
 
+    let async_operations_window = handler
+        .async_operations_window(request.async_operations_window.map(|window| {
+            AsyncOperationsWindow {
+                invoked: window.invoked,
+                performed: window.performed,
+            }
+        }))
+        .map(|window| PduAsyncWindow {
+            invoked: window.invoked,
+            performed: window.performed,
+        });
+    let mut sop_class_extended = Vec::new();
+    for extended in &request.sop_class_extended {
+        if let Some(information) =
+            handler.sop_class_extended(&extended.sop_class, &extended.information)
+        {
+            sop_class_extended.push(PduSopClassExtended {
+                sop_class: extended.sop_class.clone(),
+                information,
+            });
+        }
+    }
+
     let accept = Pdu::AssociateAccept(Associate {
         called_ae: request.called_ae.clone(),
         calling_ae: request.calling_ae.clone(),
         application_context: APPLICATION_CONTEXT.to_owned(),
         presentation_contexts: contexts,
         role_selections,
+        async_operations_window,
+        sop_class_extended,
         user_identity: None,
         user_identity_response,
         max_pdu_length: config.max_pdu_length,
@@ -781,10 +872,7 @@ pub(crate) fn accept_association(
 }
 
 /// Validate the peer's response and extract every accepted context.
-pub(crate) fn negotiate_contexts(
-    pdu: Pdu,
-    proposals: &[ContextProposal],
-) -> Result<(Vec<AcceptedContext>, usize, Option<UserIdentityResponse>)> {
+pub(crate) fn negotiate_contexts(pdu: Pdu, proposals: &[ContextProposal]) -> Result<Negotiation> {
     match pdu {
         Pdu::AssociateAccept(accept) => {
             let mut contexts = Vec::new();
@@ -838,7 +926,25 @@ pub(crate) fn negotiate_contexts(
                         reason: response.reason,
                         response: response.response.clone(),
                     });
-            Ok((contexts, max_pdu_length, user_identity_response))
+            Ok(Negotiation {
+                contexts,
+                max_pdu_length,
+                async_operations_window: accept.async_operations_window.map(|window| {
+                    AsyncOperationsWindow {
+                        invoked: window.invoked,
+                        performed: window.performed,
+                    }
+                }),
+                sop_class_extended: accept
+                    .sop_class_extended
+                    .iter()
+                    .map(|extended| SopClassExtendedNegotiation {
+                        sop_class: extended.sop_class.clone(),
+                        information: extended.information.clone(),
+                    })
+                    .collect(),
+                user_identity_response,
+            })
         }
         Pdu::AssociateReject {
             result,
@@ -1076,6 +1182,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
@@ -1188,6 +1296,8 @@ mod tests {
                 result: CONTEXT_ACCEPTED,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: 4096,
@@ -1195,7 +1305,9 @@ mod tests {
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
         });
         let proposals = [verification_context()];
-        let (contexts, max_pdu_length, _) = negotiate_contexts(accept, &proposals).expect("accept");
+        let negotiation = negotiate_contexts(accept, &proposals).expect("accept");
+        let contexts = negotiation.contexts;
+        let max_pdu_length = negotiation.max_pdu_length;
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
         assert_eq!(max_pdu_length, 4096);
@@ -1273,6 +1385,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: Some(PduUserIdentity {
                 identity_type: 2,
                 positive_response_requested: true,
@@ -1312,6 +1426,120 @@ mod tests {
         }
     }
 
+    struct ExtendedScp;
+
+    impl ScpHandler for ExtendedScp {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == dimse::VERIFICATION_SOP_CLASS
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax) && transfer_syntax == "1.2.840.10008.1.2.1"
+        }
+
+        fn async_operations_window(
+            &self,
+            proposed: Option<AsyncOperationsWindow>,
+        ) -> Option<AsyncOperationsWindow> {
+            let proposed = proposed.expect("window proposed");
+            Some(AsyncOperationsWindow {
+                invoked: proposed.performed,
+                performed: proposed.invoked,
+            })
+        }
+
+        fn sop_class_extended(&self, sop_class: &str, information: &[u8]) -> Option<Vec<u8>> {
+            assert_eq!(sop_class, dimse::VERIFICATION_SOP_CLASS);
+            Some(information.to_vec())
+        }
+    }
+
+    fn extended_request() -> Associate {
+        let mut request = identity_request();
+        request.async_operations_window = Some(PduAsyncWindow {
+            invoked: 1,
+            performed: 2,
+        });
+        request.sop_class_extended = vec![PduSopClassExtended {
+            sop_class: dimse::VERIFICATION_SOP_CLASS.to_owned(),
+            information: vec![1, 0],
+        }];
+        request
+    }
+
+    #[test]
+    fn the_associate_request_carries_the_extended_negotiations() {
+        let config = ScuConfig {
+            async_operations_window: Some(AsyncOperationsWindow {
+                invoked: 1,
+                performed: 2,
+            }),
+            sop_class_extended: vec![SopClassExtendedNegotiation {
+                sop_class: dimse::VERIFICATION_SOP_CLASS.to_owned(),
+                information: vec![1, 0],
+            }],
+            ..ScuConfig::default()
+        };
+        let proposals = [verification_context()];
+        match associate_request_with_contexts(&config, &proposals) {
+            Pdu::AssociateRequest(request) => {
+                let window = request.async_operations_window.expect("window");
+                assert_eq!((window.invoked, window.performed), (1, 2));
+                assert_eq!(request.sop_class_extended.len(), 1);
+                assert_eq!(
+                    request.sop_class_extended[0].sop_class,
+                    dimse::VERIFICATION_SOP_CLASS
+                );
+                assert_eq!(request.sop_class_extended[0].information, vec![1, 0]);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accept_answers_the_extended_negotiations() {
+        let (accept, _) =
+            accept_association(&extended_request(), &ScpConfig::default(), &ExtendedScp);
+        match accept {
+            Pdu::AssociateAccept(accept) => {
+                let window = accept.async_operations_window.expect("window");
+                assert_eq!((window.invoked, window.performed), (2, 1));
+                assert_eq!(accept.sop_class_extended.len(), 1);
+                assert_eq!(accept.sop_class_extended[0].information, vec![1, 0]);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_default_handler_grants_synchronous_operations_only() {
+        let (accept, _) = accept_association(&extended_request(), &ScpConfig::default(), &());
+        match accept {
+            Pdu::AssociateAccept(accept) => {
+                assert!(accept.async_operations_window.is_none());
+                assert!(accept.sop_class_extended.is_empty());
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn negotiate_contexts_reports_the_granted_negotiations() {
+        let (accept, _) =
+            accept_association(&extended_request(), &ScpConfig::default(), &ExtendedScp);
+        let proposals = [verification_context()];
+        let negotiation = negotiate_contexts(accept, &proposals).expect("accept");
+        assert_eq!(negotiation.contexts.len(), 1);
+        let window = negotiation.async_operations_window.expect("window");
+        assert_eq!((window.invoked, window.performed), (2, 1));
+        assert_eq!(negotiation.sop_class_extended.len(), 1);
+        assert_eq!(
+            negotiation.sop_class_extended[0].sop_class,
+            dimse::VERIFICATION_SOP_CLASS
+        );
+        assert_eq!(negotiation.sop_class_extended[0].information, vec![1, 0]);
+    }
+
     #[test]
     fn accept_grants_the_requested_scp_role() {
         let request = Associate {
@@ -1329,6 +1557,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
@@ -1400,6 +1630,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
@@ -1562,6 +1794,8 @@ mod extra_tests {
                 result: CONTEXT_ACCEPTED,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,

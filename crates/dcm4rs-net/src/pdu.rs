@@ -19,8 +19,10 @@ const ITEM_TRANSFER_SYNTAX: u8 = 0x40;
 const ITEM_USER_INFORMATION: u8 = 0x50;
 const USER_MAX_LENGTH: u8 = 0x51;
 const USER_IMPLEMENTATION_CLASS_UID: u8 = 0x52;
+const USER_ASYNC_OPERATIONS_WINDOW: u8 = 0x53;
 const USER_ROLE_SELECTION: u8 = 0x54;
 const USER_IMPLEMENTATION_VERSION: u8 = 0x55;
+const USER_SOP_CLASS_EXTENDED: u8 = 0x56;
 const USER_USER_IDENTITY: u8 = 0x58;
 const USER_USER_IDENTITY_RESPONSE: u8 = 0x59;
 const USER_USER_IDENTITY_NEGATIVE: u8 = 0x5A;
@@ -74,6 +76,23 @@ pub(crate) struct UserIdentityResponse {
     pub(crate) response: Vec<u8>,
 }
 
+/// The Asynchronous Operations Window sub-item (PS3.8 D.3.3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AsyncOperationsWindow {
+    /// Maximum number of operations the sender may invoke asynchronously.
+    pub(crate) invoked: u16,
+    /// Maximum number of operations the sender may perform asynchronously.
+    pub(crate) performed: u16,
+}
+
+/// One SOP Class Extended Negotiation sub-item (PS3.8 D.3.3.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SopClassExtended {
+    pub(crate) sop_class: String,
+    /// Service Class Application Information.
+    pub(crate) information: Vec<u8>,
+}
+
 /// The association fields shared by A-ASSOCIATE-RQ and A-ASSOCIATE-AC.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Associate {
@@ -82,6 +101,8 @@ pub(crate) struct Associate {
     pub(crate) application_context: String,
     pub(crate) presentation_contexts: Vec<PresentationContext>,
     pub(crate) role_selections: Vec<RoleSelection>,
+    pub(crate) async_operations_window: Option<AsyncOperationsWindow>,
+    pub(crate) sop_class_extended: Vec<SopClassExtended>,
     pub(crate) user_identity: Option<UserIdentity>,
     pub(crate) user_identity_response: Option<UserIdentityResponse>,
     pub(crate) max_pdu_length: u32,
@@ -253,8 +274,20 @@ fn encode_associate(associate: &Associate, accept: bool) -> Result<Vec<u8>> {
         USER_MAX_LENGTH,
         &associate.max_pdu_length.to_be_bytes(),
     )?);
+    if let Some(window) = &associate.async_operations_window {
+        let mut body = Vec::with_capacity(4);
+        body.extend_from_slice(&window.invoked.to_be_bytes());
+        body.extend_from_slice(&window.performed.to_be_bytes());
+        user.extend_from_slice(&item(USER_ASYNC_OPERATIONS_WINDOW, &body)?);
+    }
     for role in &associate.role_selections {
         user.extend_from_slice(&item(USER_ROLE_SELECTION, &role_selection(role))?);
+    }
+    for extended in &associate.sop_class_extended {
+        user.extend_from_slice(&item(
+            USER_SOP_CLASS_EXTENDED,
+            &sop_class_extended(extended),
+        )?);
     }
     if let Some(identity) = &associate.user_identity {
         user.extend_from_slice(&item(USER_USER_IDENTITY, &user_identity(identity)?)?);
@@ -296,6 +329,8 @@ fn parse_associate(body: &[u8]) -> Result<Associate> {
         application_context: String::new(),
         presentation_contexts: Vec::new(),
         role_selections: Vec::new(),
+        async_operations_window: None,
+        sop_class_extended: Vec::new(),
         user_identity: None,
         user_identity_response: None,
         max_pdu_length: 16384,
@@ -354,6 +389,19 @@ fn parse_user_information(item: &[u8], associate: &mut Associate) -> Result<()> 
                 }
             }
             USER_IMPLEMENTATION_CLASS_UID => associate.implementation_class_uid = text(sub),
+            USER_ASYNC_OPERATIONS_WINDOW => {
+                if let Ok(bytes) = <[u8; 4]>::try_from(sub) {
+                    associate.async_operations_window = Some(AsyncOperationsWindow {
+                        invoked: u16::from_be_bytes([bytes[0], bytes[1]]),
+                        performed: u16::from_be_bytes([bytes[2], bytes[3]]),
+                    });
+                }
+            }
+            USER_SOP_CLASS_EXTENDED => {
+                associate
+                    .sop_class_extended
+                    .push(parse_sop_class_extended(sub));
+            }
             USER_ROLE_SELECTION => associate.role_selections.push(parse_role_selection(sub)?),
             USER_IMPLEMENTATION_VERSION => associate.implementation_version = text(sub),
             USER_USER_IDENTITY => associate.user_identity = Some(parse_user_identity(sub)?),
@@ -376,6 +424,33 @@ fn parse_user_information(item: &[u8], associate: &mut Associate) -> Result<()> 
         offset += 4 + sub.len();
     }
     Ok(())
+}
+
+fn sop_class_extended(extended: &SopClassExtended) -> Vec<u8> {
+    let mut body = extended.sop_class.as_bytes().to_vec();
+    if body.len() % 2 == 1 {
+        body.push(0);
+    }
+    body.extend_from_slice(&extended.information);
+    body
+}
+
+/// Split a SOP Class Extended Negotiation item into its UID and the application information.
+///
+/// The UID is the leading run of UID characters; the standard pads it to an even length with one
+/// NUL, and everything after that is the information.
+fn parse_sop_class_extended(sub: &[u8]) -> SopClassExtended {
+    let uid_length = sub
+        .iter()
+        .position(|byte| !(byte.is_ascii_digit() || *byte == b'.'))
+        .unwrap_or(sub.len());
+    // Only an odd-length UID is followed by a pad byte, so information that itself starts with a
+    // NUL after an even-length UID is kept.
+    let start = uid_length + usize::from(uid_length % 2 == 1);
+    SopClassExtended {
+        sop_class: text(&sub[..uid_length]),
+        information: sub.get(start..).unwrap_or(&[]).to_vec(),
+    }
 }
 
 fn role_selection(role: &RoleSelection) -> Vec<u8> {
@@ -600,6 +675,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: 16384,
@@ -634,6 +711,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: Some(UserIdentity {
                 identity_type: 2,
                 positive_response_requested: true,
@@ -665,6 +744,8 @@ mod tests {
             application_context: "1.2.840.10008.3.1.1.1".to_owned(),
             presentation_contexts: Vec::new(),
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: Some(UserIdentityResponse {
                 positive: false,
@@ -687,6 +768,66 @@ mod tests {
     }
 
     #[test]
+    fn an_async_operations_window_round_trips() {
+        let request = Pdu::AssociateRequest(Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: "1.2.840.10008.3.1.1.1".to_owned(),
+            presentation_contexts: Vec::new(),
+            role_selections: Vec::new(),
+            async_operations_window: Some(AsyncOperationsWindow {
+                invoked: 3,
+                performed: 4,
+            }),
+            sop_class_extended: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
+            max_pdu_length: 16384,
+            implementation_class_uid: "2.25.1".to_owned(),
+            implementation_version: "TEST".to_owned(),
+        });
+        match round_trip(request) {
+            Pdu::AssociateRequest(associate) => {
+                let window = associate.async_operations_window.expect("window");
+                assert_eq!((window.invoked, window.performed), (3, 4));
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sop_class_extended_negotiation_round_trips() {
+        // An odd-length UID is padded with one NUL; an even-length one is not.
+        for (sop_class, information) in [("1.2.3", vec![0, 1]), ("1.2.34", vec![0, 1])] {
+            let request = Pdu::AssociateRequest(Associate {
+                called_ae: "DCM4RS_SCP".to_owned(),
+                calling_ae: "DCM4RS_SCU".to_owned(),
+                application_context: "1.2.840.10008.3.1.1.1".to_owned(),
+                presentation_contexts: Vec::new(),
+                role_selections: Vec::new(),
+                async_operations_window: None,
+                sop_class_extended: vec![SopClassExtended {
+                    sop_class: sop_class.to_owned(),
+                    information: information.clone(),
+                }],
+                user_identity: None,
+                user_identity_response: None,
+                max_pdu_length: 16384,
+                implementation_class_uid: "2.25.1".to_owned(),
+                implementation_version: "TEST".to_owned(),
+            });
+            match round_trip(request) {
+                Pdu::AssociateRequest(associate) => {
+                    assert_eq!(associate.sop_class_extended.len(), 1);
+                    assert_eq!(associate.sop_class_extended[0].sop_class, sop_class);
+                    assert_eq!(associate.sop_class_extended[0].information, information);
+                }
+                other => panic!("unexpected PDU: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_role_selection_item_round_trips() {
         let request = Pdu::AssociateRequest(Associate {
             called_ae: "DCM4RS_SCP".to_owned(),
@@ -703,6 +844,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: 16384,
@@ -787,6 +930,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: 16384,

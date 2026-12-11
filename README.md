@@ -293,7 +293,12 @@ returning `false` sends a C-CANCEL-RQ, and the provider ends its pending respons
 so a C-GET or C-MOVE can be cancelled between sub-operations the same way. A requestor can
 present a user identity in the A-ASSOCIATE-RQ with
 `ScuConfig::user_identity`; `ScpHandler::user_identity` validates it (the default rejects it with
-reason 2, authentication failure) and `Scu::user_identity_response` reports the answer. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
+reason 2, authentication failure) and `Scu::user_identity_response` reports the answer. A requestor can
+also propose an Asynchronous Operations Window and SOP Class Extended Negotiations with
+`ScuConfig::async_operations_window` and `ScuConfig::sop_class_extended`; the matching
+`ScpHandler` methods answer them (the defaults grant synchronous operations only and decline
+extended negotiation) and `Scu::async_operations_window` / `Scu::sop_class_extended` report the
+result. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
 sub-operations over the association and `Scu::get` delivers each one to a store callback, then
 returns the status and sub-operation counts. C-MOVE goes through `ScpHandler::move_to`, which
 returns the destination association details and the instances; the provider opens its own
