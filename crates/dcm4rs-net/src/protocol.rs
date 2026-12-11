@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use dcm4rs::{DataSet, TransferSyntax};
+use dcm4rs::{DataSet, Tag, TransferSyntax, Vr};
 
 use crate::dimse;
 use crate::error::{Error, Result};
-use crate::pdu::{Associate, Pdu, Pdv, PresentationContext};
+use crate::pdu::{Associate, Pdu, Pdv, PresentationContext, RoleSelection};
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";
 pub(crate) const IMPLEMENTATION_CLASS_UID: &str = "2.25.101434506383359568524238503030854870362";
@@ -24,6 +24,9 @@ pub(crate) const CONTEXT_TRANSFER_SYNTAXES_NOT_SUPPORTED: u8 = 4;
 pub(crate) const REJECTED_PERMANENT: u8 = 1;
 pub(crate) const SOURCE_UL_SERVICE_USER: u8 = 1;
 pub(crate) const REASON_APPLICATION_CONTEXT_NOT_SUPPORTED: u8 = 7;
+
+/// The Storage Commitment Push Model SOP Class (`1.2.840.10008.5.1.4.1.1.20.1`).
+pub const STORAGE_COMMITMENT_PUSH_MODEL: &str = "1.2.840.10008.5.1.4.1.1.20.1";
 
 /// Configuration for a Verification requestor.
 #[derive(Clone, Debug)]
@@ -73,11 +76,27 @@ pub struct ContextProposal {
     pub abstract_syntax: String,
     /// Transfer syntaxes the requestor accepts, in preference order.
     pub transfer_syntaxes: Vec<String>,
+    /// Whether the requestor asks to act as an SCU for this SOP Class.
+    pub scu_role: bool,
+    /// Whether the requestor asks to act as an SCP for this SOP Class, so the provider may
+    /// answer with an N-EVENT-REPORT on the same association.
+    pub scp_role: bool,
 }
 
 impl ContextProposal {
-    /// Build a proposal from string literals.
+    /// Build a proposal from string literals. The requestor takes the SCU role only.
     pub fn new(id: u8, abstract_syntax: impl Into<String>, transfer_syntaxes: &[&str]) -> Self {
+        Self::new_with_roles(id, abstract_syntax, transfer_syntaxes, true, false)
+    }
+
+    /// Build a proposal that asks for explicit SCP/SCU roles (PS3.8 D.3.3.4).
+    pub fn new_with_roles(
+        id: u8,
+        abstract_syntax: impl Into<String>,
+        transfer_syntaxes: &[&str],
+        scu_role: bool,
+        scp_role: bool,
+    ) -> Self {
         Self {
             id,
             abstract_syntax: abstract_syntax.into(),
@@ -85,6 +104,8 @@ impl ContextProposal {
                 .iter()
                 .map(|syntax| (*syntax).to_owned())
                 .collect(),
+            scu_role,
+            scp_role,
         }
     }
 }
@@ -98,6 +119,10 @@ pub struct AcceptedContext {
     pub abstract_syntax: String,
     /// Transfer syntax the peer accepted.
     pub transfer_syntax: String,
+    /// Whether the requestor may act as an SCU for this SOP Class.
+    pub scu_role: bool,
+    /// Whether the requestor may act as an SCP for this SOP Class.
+    pub scp_role: bool,
 }
 
 /// A C-STORE request delivered to a [`ScpHandler`].
@@ -204,6 +229,48 @@ impl MoveResult {
     }
 }
 
+/// A Storage Commitment request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct StorageCommitmentRequest<'a> {
+    /// The Transaction UID from the N-ACTION command set.
+    pub transaction_uid: &'a str,
+    /// The instances the requestor asks to have committed.
+    pub instances: &'a [StorageCommitmentItem],
+}
+
+/// One SOP Instance named in a Storage Commitment request or report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageCommitmentItem {
+    /// SOP Class UID of the instance.
+    pub sop_class: String,
+    /// SOP Instance UID of the instance.
+    pub sop_instance: String,
+}
+
+/// One instance a provider could not commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageCommitmentFailure {
+    /// SOP Class UID of the instance.
+    pub sop_class: String,
+    /// SOP Instance UID of the instance.
+    pub sop_instance: String,
+    /// Failure Reason (PS3.4 K.2.2.3).
+    pub reason: u16,
+}
+
+/// The Storage Commitment result a requestor receives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageCommitmentResult {
+    /// The Transaction UID of the request.
+    pub transaction_uid: String,
+    /// Event Type ID: `1` when everything was committed, `2` when some instances failed.
+    pub event_type: u16,
+    /// Instances the provider committed to storing.
+    pub committed: Vec<StorageCommitmentItem>,
+    /// Instances the provider could not commit.
+    pub failed: Vec<StorageCommitmentFailure>,
+}
+
 /// The status a [`ScpHandler`] returns for a C-STORE request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreResponse {
@@ -261,6 +328,24 @@ pub trait ScpHandler: Send + Sync {
         let _ = request;
         Err(Error::Dimse("C-MOVE is not supported".to_owned()))
     }
+
+    /// Whether this provider can act as an SCU for `abstract_syntax`, which lets a requestor
+    /// that asked for the SCP role receive an N-EVENT-REPORT on the same association. The
+    /// default is no.
+    fn supports_scu_role(&self, abstract_syntax: &str) -> bool {
+        let _ = abstract_syntax;
+        false
+    }
+
+    /// Report which instances of a Storage Commitment request could not be committed. The
+    /// default commits every instance.
+    fn storage_commitment(
+        &self,
+        request: StorageCommitmentRequest<'_>,
+    ) -> Result<Vec<StorageCommitmentFailure>> {
+        let _ = request;
+        Ok(Vec::new())
+    }
 }
 
 impl ScpHandler for () {
@@ -315,6 +400,15 @@ pub(crate) fn associate_request_with_contexts(
                 result: 0,
             })
             .collect(),
+        role_selections: contexts
+            .iter()
+            .filter(|context| context.scp_role || !context.scu_role)
+            .map(|context| RoleSelection {
+                abstract_syntax: context.abstract_syntax.clone(),
+                scu: context.scu_role,
+                scp: context.scp_role,
+            })
+            .collect(),
         max_pdu_length: MAX_PDU_LENGTH,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -343,6 +437,7 @@ pub(crate) fn accept_association(
 
     let mut contexts = Vec::new();
     let mut accepted_contexts = Vec::new();
+    let mut role_selections = Vec::new();
     for proposed in &request.presentation_contexts {
         let abstract_supported = handler.supports_abstract(&proposed.abstract_syntax);
         let accepted_transfer_syntax = if abstract_supported {
@@ -359,10 +454,28 @@ pub(crate) fn accept_association(
         };
         let (result, transfer_syntaxes) = match accepted_transfer_syntax {
             Some(syntax) => {
+                let granted = request
+                    .role_selections
+                    .iter()
+                    .find(|role| role.abstract_syntax == proposed.abstract_syntax)
+                    .map(|role| RoleSelection {
+                        abstract_syntax: proposed.abstract_syntax.clone(),
+                        scu: role.scu,
+                        scp: role.scp && handler.supports_scu_role(&proposed.abstract_syntax),
+                    });
+                let (scu_role, scp_role) = match &granted {
+                    Some(granted) => (granted.scu, granted.scp),
+                    None => (true, false),
+                };
+                if let Some(granted) = granted {
+                    role_selections.push(granted);
+                }
                 accepted_contexts.push(AcceptedContext {
                     id: proposed.id,
                     abstract_syntax: proposed.abstract_syntax.clone(),
                     transfer_syntax: syntax.clone(),
+                    scu_role,
+                    scp_role,
                 });
                 (CONTEXT_ACCEPTED, vec![syntax])
             }
@@ -382,6 +495,7 @@ pub(crate) fn accept_association(
         calling_ae: request.calling_ae.clone(),
         application_context: APPLICATION_CONTEXT.to_owned(),
         presentation_contexts: contexts,
+        role_selections,
         max_pdu_length: config.max_pdu_length,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -414,10 +528,18 @@ pub(crate) fn negotiate_contexts(
                     context.transfer_syntaxes.first().cloned().ok_or_else(|| {
                         Error::Pdu("the accepted context names no transfer syntax".to_owned())
                     })?;
+                let (scu_role, scp_role) = accept
+                    .role_selections
+                    .iter()
+                    .find(|role| role.abstract_syntax == proposal.abstract_syntax)
+                    .map(|role| (role.scu, role.scp))
+                    .unwrap_or((true, false));
                 contexts.push(AcceptedContext {
                     id: context.id,
                     abstract_syntax: proposal.abstract_syntax.clone(),
                     transfer_syntax,
+                    scu_role,
+                    scp_role,
                 });
             }
             if contexts.is_empty() {
@@ -524,6 +646,115 @@ pub(crate) fn data_pdvs(data: &[u8], max_pdu_length: usize, context_id: u8) -> V
     pdvs
 }
 
+const TRANSACTION_UID: Tag = Tag::new(0x0008, 0x1195);
+const REFERENCED_SOP_SEQUENCE: Tag = Tag::new(0x0008, 0x1199);
+const FAILED_SOP_SEQUENCE: Tag = Tag::new(0x0008, 0x1198);
+const REFERENCED_SOP_CLASS_UID: Tag = Tag::new(0x0008, 0x1150);
+const REFERENCED_SOP_INSTANCE_UID: Tag = Tag::new(0x0008, 0x1155);
+const FAILURE_REASON: Tag = Tag::new(0x0008, 0x1197);
+
+/// Build the attribute list of a Storage Commitment N-ACTION request.
+pub(crate) fn storage_commitment_request_dataset(
+    transaction_uid: &str,
+    instances: &[StorageCommitmentItem],
+) -> DataSet {
+    let mut set = DataSet::new();
+    set.set_string(TRANSACTION_UID, Vr::Ui, transaction_uid);
+    set.set_sequence(REFERENCED_SOP_SEQUENCE, instance_items(instances));
+    set
+}
+
+/// Parse the attribute list of a Storage Commitment N-ACTION request.
+pub(crate) fn parse_storage_commitment_request(
+    dataset: &DataSet,
+) -> Result<(String, Vec<StorageCommitmentItem>)> {
+    let transaction_uid = dataset.string(TRANSACTION_UID)?.into_owned();
+    let instances = referenced_instances(dataset, REFERENCED_SOP_SEQUENCE)?;
+    Ok((transaction_uid, instances))
+}
+
+fn instance_items(instances: &[StorageCommitmentItem]) -> Vec<DataSet> {
+    instances
+        .iter()
+        .map(|instance| {
+            let mut item = DataSet::new();
+            item.set_string(REFERENCED_SOP_CLASS_UID, Vr::Ui, &instance.sop_class);
+            item.set_string(REFERENCED_SOP_INSTANCE_UID, Vr::Ui, &instance.sop_instance);
+            item
+        })
+        .collect()
+}
+
+fn referenced_instances(dataset: &DataSet, tag: Tag) -> Result<Vec<StorageCommitmentItem>> {
+    let mut instances = Vec::new();
+    for item in dataset.sequence(tag)? {
+        instances.push(StorageCommitmentItem {
+            sop_class: item.string(REFERENCED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: item.string(REFERENCED_SOP_INSTANCE_UID)?.into_owned(),
+        });
+    }
+    Ok(instances)
+}
+
+/// Build the attribute list of a Storage Commitment N-EVENT-REPORT.
+pub(crate) fn storage_commitment_report_dataset(
+    transaction_uid: &str,
+    committed: &[StorageCommitmentItem],
+    failed: &[StorageCommitmentFailure],
+) -> DataSet {
+    let mut set = DataSet::new();
+    set.set_string(TRANSACTION_UID, Vr::Ui, transaction_uid);
+    if !committed.is_empty() {
+        set.set_sequence(REFERENCED_SOP_SEQUENCE, instance_items(committed));
+    }
+    if !failed.is_empty() {
+        let items = failed
+            .iter()
+            .map(|failure| {
+                let mut item = DataSet::new();
+                item.set_string(REFERENCED_SOP_CLASS_UID, Vr::Ui, &failure.sop_class);
+                item.set_string(REFERENCED_SOP_INSTANCE_UID, Vr::Ui, &failure.sop_instance);
+                item.set_u16(FAILURE_REASON, failure.reason);
+                item
+            })
+            .collect();
+        set.set_sequence(FAILED_SOP_SEQUENCE, items);
+    }
+    set
+}
+
+/// Parse the attribute list of a Storage Commitment N-EVENT-REPORT.
+pub(crate) fn parse_storage_commitment_report(
+    dataset: &DataSet,
+    event_type: u16,
+) -> Result<StorageCommitmentResult> {
+    let transaction_uid = dataset.string(TRANSACTION_UID)?.into_owned();
+    let committed = if dataset.contains(REFERENCED_SOP_SEQUENCE) {
+        referenced_instances(dataset, REFERENCED_SOP_SEQUENCE)?
+    } else {
+        Vec::new()
+    };
+    let failed = if dataset.contains(FAILED_SOP_SEQUENCE) {
+        let mut failures = Vec::new();
+        for item in dataset.sequence(FAILED_SOP_SEQUENCE)? {
+            failures.push(StorageCommitmentFailure {
+                sop_class: item.string(REFERENCED_SOP_CLASS_UID)?.into_owned(),
+                sop_instance: item.string(REFERENCED_SOP_INSTANCE_UID)?.into_owned(),
+                reason: item.u16(FAILURE_REASON)?,
+            });
+        }
+        failures
+    } else {
+        Vec::new()
+    };
+    Ok(StorageCommitmentResult {
+        transaction_uid,
+        event_type,
+        committed,
+        failed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,6 +777,7 @@ mod tests {
                     .collect(),
                 result: 0,
             }],
+            role_selections: Vec::new(),
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -655,6 +887,7 @@ mod tests {
                 transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
                 result: CONTEXT_ACCEPTED,
             }],
+            role_selections: Vec::new(),
             max_pdu_length: 4096,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -664,6 +897,117 @@ mod tests {
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
         assert_eq!(max_pdu_length, 4096);
+    }
+
+    struct StorageCommitmentScp;
+
+    impl ScpHandler for StorageCommitmentScp {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == STORAGE_COMMITMENT_PUSH_MODEL
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax)
+                && SUPPORTED_TRANSFER_SYNTAXES.contains(&transfer_syntax)
+        }
+
+        fn supports_scu_role(&self, abstract_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax)
+        }
+    }
+
+    #[test]
+    fn accept_grants_the_requested_scp_role() {
+        let request = Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: APPLICATION_CONTEXT.to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: 1,
+                abstract_syntax: STORAGE_COMMITMENT_PUSH_MODEL.to_owned(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: 0,
+            }],
+            role_selections: vec![RoleSelection {
+                abstract_syntax: STORAGE_COMMITMENT_PUSH_MODEL.to_owned(),
+                scu: true,
+                scp: true,
+            }],
+            max_pdu_length: MAX_PDU_LENGTH,
+            implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
+            implementation_version: IMPLEMENTATION_VERSION.to_owned(),
+        };
+        let (accept, contexts) =
+            accept_association(&request, &ScpConfig::default(), &StorageCommitmentScp);
+        assert_eq!(contexts.len(), 1);
+        assert!(contexts[0].scu_role);
+        assert!(contexts[0].scp_role);
+        match accept {
+            Pdu::AssociateAccept(accept) => {
+                assert_eq!(accept.role_selections.len(), 1);
+                assert!(accept.role_selections[0].scp);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accept_withholds_the_scp_role_when_the_provider_cannot_initiate() {
+        let request = Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: APPLICATION_CONTEXT.to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: 1,
+                abstract_syntax: dimse::VERIFICATION_SOP_CLASS.to_owned(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: 0,
+            }],
+            role_selections: vec![RoleSelection {
+                abstract_syntax: dimse::VERIFICATION_SOP_CLASS.to_owned(),
+                scu: true,
+                scp: true,
+            }],
+            max_pdu_length: MAX_PDU_LENGTH,
+            implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
+            implementation_version: IMPLEMENTATION_VERSION.to_owned(),
+        };
+        let (_, contexts) = accept_association(&request, &ScpConfig::default(), &());
+        assert_eq!(contexts.len(), 1);
+        assert!(contexts[0].scu_role);
+        assert!(!contexts[0].scp_role);
+    }
+
+    #[test]
+    fn storage_commitment_datasets_round_trip() {
+        let instances = vec![
+            StorageCommitmentItem {
+                sop_class: "1.2.3".to_owned(),
+                sop_instance: "2.25.1".to_owned(),
+            },
+            StorageCommitmentItem {
+                sop_class: "1.2.3".to_owned(),
+                sop_instance: "2.25.2".to_owned(),
+            },
+        ];
+        let dataset = storage_commitment_request_dataset("2.25.3", &instances);
+        let (transaction_uid, parsed) =
+            parse_storage_commitment_request(&dataset).expect("request");
+        assert_eq!(transaction_uid, "2.25.3");
+        assert_eq!(parsed, instances);
+
+        let failed = vec![StorageCommitmentFailure {
+            sop_class: "1.2.3".to_owned(),
+            sop_instance: "2.25.2".to_owned(),
+            reason: 0x0110,
+        }];
+        let committed = vec![instances[0].clone()];
+        let dataset = storage_commitment_report_dataset("2.25.3", &committed, &failed);
+        let result = parse_storage_commitment_report(&dataset, 2).expect("report");
+        assert_eq!(result.transaction_uid, "2.25.3");
+        assert_eq!(result.event_type, 2);
+        assert_eq!(result.committed, committed);
+        assert_eq!(result.failed, failed);
     }
 
     #[test]
@@ -727,6 +1071,7 @@ mod extra_tests {
                 transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
                 result: CONTEXT_ACCEPTED,
             }],
+            role_selections: Vec::new(),
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),

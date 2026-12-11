@@ -1,9 +1,11 @@
-//! Tokio association negotiation, Verification, C-STORE, C-FIND, C-GET and C-MOVE.
+//! Tokio association negotiation, Verification, C-STORE, C-FIND, C-GET, C-MOVE and Storage
+//! Commitment.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dcm4rs::uid::generate_uid;
 use dcm4rs::DataSet;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -13,7 +15,8 @@ use crate::error::{Error, Result};
 use crate::pdu::{decode_pdu, encode_pdu, parse_header, Pdu, Pdv};
 use crate::protocol::{
     self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
-    MoveResult, ScpConfig, ScpHandler, ScuConfig, StoreRequest, StoreResponse,
+    MoveResult, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem, StorageCommitmentRequest,
+    StorageCommitmentResult, StoreRequest, StoreResponse,
 };
 
 fn timed_out(what: &str) -> Error {
@@ -350,6 +353,84 @@ impl AsyncScu {
                     warning: response.warning,
                 });
             }
+        }
+    }
+
+    /// Send N-ACTION-RQ for a Storage Commitment request and wait for the N-EVENT-REPORT.
+    ///
+    /// The association must propose [`STORAGE_COMMITMENT_PUSH_MODEL`] with both roles, such as
+    /// `ContextProposal::new_with_roles(id, STORAGE_COMMITMENT_PUSH_MODEL, &[...], true, true)`,
+    /// so the provider can answer on the same association.
+    pub async fn storage_commitment(
+        &mut self,
+        instances: &[StorageCommitmentItem],
+    ) -> Result<StorageCommitmentResult> {
+        let sop_class = protocol::STORAGE_COMMITMENT_PUSH_MODEL;
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let context_id = context.id;
+        if !context.scp_role {
+            return Err(Error::Dimse(
+                "the peer did not grant the SCP role for the Storage Commitment context".to_owned(),
+            ));
+        }
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        let transaction_uid = generate_uid()?.as_str().to_owned();
+        let dataset = protocol::storage_commitment_request_dataset(&transaction_uid, instances);
+        let dataset_bytes = dataset.write(transfer_syntax)?;
+
+        let message_id = self.next_message_id();
+        let command = dimse::n_action_request(
+            sop_class,
+            &transaction_uid,
+            dimse::ACTION_TYPE_STORAGE_COMMITMENT_REQUEST,
+            message_id,
+        )?;
+        self.send_command(context_id, &command).await?;
+        self.send_data(context_id, &dataset_bytes).await?;
+
+        let command = self.read_command(context_id).await?;
+        let response = dimse::check_n_action_response(&command, message_id)?;
+        if response.has_data {
+            let _ = self.read_data(context_id).await?;
+        }
+        if response.status != dimse::STATUS_SUCCESS {
+            return Err(Error::Dimse(format!(
+                "N-ACTION failed with status 0x{:04X}",
+                response.status
+            )));
+        }
+
+        let command = self.read_command(context_id).await?;
+        match dimse::parse_command(&command)? {
+            Command::NEventReport {
+                message_id: report_message_id,
+                sop_class: report_sop_class,
+                sop_instance,
+                event_type,
+                has_data,
+            } => {
+                let data = if has_data {
+                    self.read_data(context_id).await?
+                } else {
+                    Vec::new()
+                };
+                let dataset = DataSet::read(&data, transfer_syntax)?;
+                let response = dimse::n_event_report_response(
+                    &report_sop_class,
+                    &sop_instance,
+                    report_message_id,
+                    dimse::STATUS_SUCCESS,
+                )?;
+                self.send_command(context_id, &response).await?;
+                protocol::parse_storage_commitment_report(&dataset, event_type)
+            }
+            other => Err(Error::Dimse(format!(
+                "unexpected command during Storage Commitment: {other:?}"
+            ))),
         }
     }
 
@@ -787,6 +868,80 @@ async fn serve_commands(
                         )
                         .await?;
                     }
+                    Command::NAction {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        action_type,
+                        has_data,
+                    } => {
+                        if sop_class != protocol::STORAGE_COMMITMENT_PUSH_MODEL
+                            || action_type != dimse::ACTION_TYPE_STORAGE_COMMITMENT_REQUEST
+                        {
+                            if has_data {
+                                let _ = read_data(&mut stream, config.timeout).await?;
+                            }
+                            let response = dimse::n_action_response(
+                                &sop_class,
+                                &sop_instance,
+                                message_id,
+                                dimse::STATUS_CANNOT_UNDERSTAND,
+                                false,
+                            )?;
+                            send_command(
+                                &mut stream,
+                                context_id,
+                                &response,
+                                config.max_pdu_length,
+                                config.timeout,
+                            )
+                            .await?;
+                        } else {
+                            handle_storage_commitment(
+                                &mut stream,
+                                &config,
+                                handler,
+                                accepted,
+                                StorageAction {
+                                    context_id,
+                                    message_id,
+                                    sop_class: &sop_class,
+                                    sop_instance: &sop_instance,
+                                    has_data,
+                                },
+                                &mut next_message_id,
+                                config.timeout,
+                            )
+                            .await?;
+                        }
+                    }
+                    Command::NEventReport {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        has_data,
+                        ..
+                    } => {
+                        // The requestor handles a Storage Commitment event report inline; a
+                        // provider does not accept one.
+                        if has_data {
+                            let _ = read_data(&mut stream, config.timeout).await?;
+                        }
+                        let response = dimse::n_event_report_response(
+                            &sop_class,
+                            &sop_instance,
+                            message_id,
+                            dimse::STATUS_CANNOT_UNDERSTAND,
+                        )?;
+                        send_command(
+                            &mut stream,
+                            context_id,
+                            &response,
+                            config.max_pdu_length,
+                            config.timeout,
+                        )
+                        .await?;
+                    }
                     Command::Unsupported { field } => {
                         return Err(Error::Dimse(format!(
                             "unsupported command field 0x{field:04X}"
@@ -1195,6 +1350,167 @@ fn move_failure(status: u16) -> MoveResult {
     }
 }
 
+struct StorageAction<'a> {
+    context_id: u8,
+    message_id: u16,
+    sop_class: &'a str,
+    sop_instance: &'a str,
+    has_data: bool,
+}
+
+async fn handle_storage_commitment(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    action: StorageAction<'_>,
+    next_message_id: &mut u16,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    let StorageAction {
+        context_id,
+        message_id,
+        sop_class,
+        sop_instance,
+        has_data,
+    } = action;
+    let data = if has_data {
+        read_data(stream, timeout).await?
+    } else {
+        Vec::new()
+    };
+    let (transaction_uid, event_type, report_bytes) =
+        match commit_instances(handler, accepted, context_id, sop_class, &data) {
+            Ok(report) => report,
+            Err(status) => {
+                let response =
+                    dimse::n_action_response(sop_class, sop_instance, message_id, status, false)?;
+                send_command(
+                    stream,
+                    context_id,
+                    &response,
+                    config.max_pdu_length,
+                    timeout,
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+
+    let response = dimse::n_action_response(
+        sop_class,
+        sop_instance,
+        message_id,
+        dimse::STATUS_SUCCESS,
+        false,
+    )?;
+    send_command(
+        stream,
+        context_id,
+        &response,
+        config.max_pdu_length,
+        timeout,
+    )
+    .await?;
+
+    let report_message_id = take_message_id(next_message_id);
+    let command =
+        dimse::n_event_report_request(sop_class, &transaction_uid, event_type, report_message_id)?;
+    send_command(stream, context_id, &command, config.max_pdu_length, timeout).await?;
+    send_data(
+        stream,
+        context_id,
+        &report_bytes,
+        config.max_pdu_length,
+        timeout,
+    )
+    .await?;
+    let _ = read_n_event_report_response(stream, context_id, report_message_id, timeout).await?;
+    Ok(())
+}
+
+fn commit_instances(
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    context_id: u8,
+    sop_class: &str,
+    data: &[u8],
+) -> std::result::Result<(String, u16, Vec<u8>), u16> {
+    let context = accepted
+        .iter()
+        .find(|context| context.id == context_id)
+        .ok_or(dimse::STATUS_CANNOT_UNDERSTAND)?;
+    if context.abstract_syntax != sop_class {
+        return Err(dimse::STATUS_SOP_CLASS_NOT_SUPPORTED);
+    }
+    if !context.scp_role {
+        return Err(dimse::STATUS_CANNOT_UNDERSTAND);
+    }
+    let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)
+        .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let dataset =
+        DataSet::read(data, transfer_syntax).map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let (transaction_uid, instances) = protocol::parse_storage_commitment_request(&dataset)
+        .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let failed = handler
+        .storage_commitment(StorageCommitmentRequest {
+            transaction_uid: &transaction_uid,
+            instances: &instances,
+        })
+        .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let committed: Vec<StorageCommitmentItem> = instances
+        .iter()
+        .filter(|instance| {
+            !failed.iter().any(|failure| {
+                failure.sop_class == instance.sop_class
+                    && failure.sop_instance == instance.sop_instance
+            })
+        })
+        .cloned()
+        .collect();
+    let event_type = if failed.is_empty() {
+        dimse::EVENT_TYPE_STORAGE_COMMITMENT_SUCCESS
+    } else {
+        dimse::EVENT_TYPE_STORAGE_COMMITMENT_FAILURES
+    };
+    let report = protocol::storage_commitment_report_dataset(&transaction_uid, &committed, &failed);
+    let report_bytes = report
+        .write(transfer_syntax)
+        .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    Ok((transaction_uid, event_type, report_bytes))
+}
+
+async fn read_n_event_report_response(
+    stream: &mut TcpStream,
+    context_id: u8,
+    message_id: u16,
+    timeout: Option<Duration>,
+) -> Result<u16> {
+    match read_pdu(stream, timeout).await? {
+        Pdu::PData(pdvs) => {
+            let (command, response_context) = read_command_pdvs(stream, pdvs, timeout).await?;
+            if response_context != context_id {
+                return Err(Error::Dimse(format!(
+                    "N-EVENT-REPORT-RSP on context {response_context}, expected {context_id}"
+                )));
+            }
+            dimse::check_n_event_report_response(&command, message_id)
+        }
+        Pdu::ReleaseRequest => {
+            let _ = write_pdu(stream, &Pdu::ReleaseResponse, timeout).await;
+            Err(Error::Dimse(
+                "the peer released the association during a request".to_owned(),
+            ))
+        }
+        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
+            "the peer aborted (source {source}, reason {reason})"
+        ))),
+        other => Err(Error::Pdu(format!(
+            "unexpected PDU while reading an N-EVENT-REPORT response: {other:?}"
+        ))),
+    }
+}
+
 async fn read_store_response(
     stream: &mut TcpStream,
     context_id: u8,
@@ -1290,6 +1606,7 @@ mod tests {
             calling_ae: "DCM4RS_SCU".to_owned(),
             application_context: APPLICATION_CONTEXT.to_owned(),
             presentation_contexts: contexts,
+            role_selections: Vec::new(),
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),

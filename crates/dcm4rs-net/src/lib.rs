@@ -2,7 +2,7 @@
 //!
 //! This is the first slice of the package the README has always promised: association
 //! negotiation, the Verification service (C-ECHO), C-STORE, C-FIND, C-GET and C-MOVE, as both
-//! requestor and provider.
+//! requestor and provider, plus the Storage Commitment Push Model N-ACTION / N-EVENT-REPORT pair.
 //!
 //! Two transports share the same protocol code:
 //!
@@ -35,7 +35,9 @@ mod asynchronous;
 pub use error::{Error, Result};
 pub use protocol::{
     AcceptedContext, ContextProposal, FindRequest, GetInstance, GetRequest, GetResult, MoveAttempt,
-    MoveRequest, MoveResult, ScpConfig, ScpHandler, ScuConfig, StoreRequest, StoreResponse,
+    MoveRequest, MoveResult, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentFailure,
+    StorageCommitmentItem, StorageCommitmentRequest, StorageCommitmentResult, StoreRequest,
+    StoreResponse, STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
 
