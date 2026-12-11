@@ -305,6 +305,52 @@ pub struct NSetRequest<'a> {
     pub dataset: &'a DataSet,
 }
 
+/// An N-GET request delivered to a [`ScpHandler`].
+#[derive(Clone, Debug)]
+pub struct NGetRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance UID to read.
+    pub sop_instance: &'a str,
+    /// The Attribute Identifier List (0000,1005); `None` asks for every attribute.
+    pub attribute_identifiers: Option<&'a [Tag]>,
+}
+
+/// An N-DELETE request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct NDeleteRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance UID to delete.
+    pub sop_instance: &'a str,
+}
+
+/// An N-EVENT-REPORT request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct NEventReportRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance the event report is about.
+    pub sop_instance: &'a str,
+    /// Event Type ID from the command set.
+    pub event_type: u16,
+    /// The parsed event information, when the request carried a data set.
+    pub dataset: &'a DataSet,
+}
+
+/// An N-ACTION request delivered to a [`ScpHandler`], other than Storage Commitment.
+#[derive(Clone, Copy, Debug)]
+pub struct NActionRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance the action applies to.
+    pub sop_instance: &'a str,
+    /// Action Type ID from the command set.
+    pub action_type: u16,
+    /// The parsed action information, when the request carried a data set.
+    pub dataset: &'a DataSet,
+}
+
 /// The status and optional attribute list of an N-service response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NResponse {
@@ -407,6 +453,30 @@ pub trait ScpHandler: Send + Sync {
     fn n_set(&self, request: NSetRequest<'_>) -> Result<NResponse> {
         let _ = request;
         Err(Error::Dimse("N-SET is not supported".to_owned()))
+    }
+
+    /// Handle an N-GET request. The default rejects it.
+    fn n_get(&self, request: NGetRequest<'_>) -> Result<NResponse> {
+        let _ = request;
+        Err(Error::Dimse("N-GET is not supported".to_owned()))
+    }
+
+    /// Handle an N-DELETE request and return the status to respond with. The default rejects it.
+    fn n_delete(&self, request: NDeleteRequest<'_>) -> Result<u16> {
+        let _ = request;
+        Err(Error::Dimse("N-DELETE is not supported".to_owned()))
+    }
+
+    /// Handle an N-EVENT-REPORT request. The default rejects it.
+    fn n_event_report(&self, request: NEventReportRequest<'_>) -> Result<NResponse> {
+        let _ = request;
+        Err(Error::Dimse("N-EVENT-REPORT is not supported".to_owned()))
+    }
+
+    /// Handle an N-ACTION request other than Storage Commitment. The default rejects it.
+    fn n_action(&self, request: NActionRequest<'_>) -> Result<NResponse> {
+        let _ = request;
+        Err(Error::Dimse("N-ACTION is not supported".to_owned()))
     }
 }
 
@@ -1051,6 +1121,40 @@ mod tests {
             }
             other => panic!("unexpected PDU: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_default_handler_rejects_the_n_services() {
+        let dataset = DataSet::new();
+        assert!(()
+            .n_get(NGetRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                attribute_identifiers: None,
+            })
+            .is_err());
+        assert!(()
+            .n_delete(NDeleteRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+            })
+            .is_err());
+        assert!(()
+            .n_event_report(NEventReportRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                event_type: 1,
+                dataset: &dataset,
+            })
+            .is_err());
+        assert!(()
+            .n_action(NActionRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                action_type: 1,
+                dataset: &dataset,
+            })
+            .is_err());
     }
 
     #[test]
