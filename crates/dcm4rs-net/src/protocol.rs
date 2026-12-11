@@ -43,6 +43,15 @@ pub const STORAGE_COMMITMENT_PUSH_MODEL: &str = "1.2.840.10008.5.1.4.1.1.20.1";
 /// The Modality Performed Procedure Step SOP Class (`1.2.840.10008.3.1.2.3.3`).
 pub const MPPS_SOP_CLASS: &str = "1.2.840.10008.3.1.2.3.3";
 
+/// Whether a DIMSE-C sub-operation loop should keep going.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Continue {
+    /// Keep processing sub-operations.
+    Yes,
+    /// Send a C-CANCEL-RQ for the outstanding message and stop after the responses in flight.
+    Cancel,
+}
+
 /// A user identity presented in the A-ASSOCIATE-RQ (PS3.8 9.3.3.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserIdentity {

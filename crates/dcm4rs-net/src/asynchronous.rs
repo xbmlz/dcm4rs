@@ -14,9 +14,9 @@ use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{decode_pdu, encode_pdu, parse_header, Pdu, Pdv};
 use crate::protocol::{
-    self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
-    MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest,
-    NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem,
+    self, AcceptedContext, ContextProposal, Continue, FindRequest, GetRequest, GetResult,
+    MoveRequest, MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest,
+    NGetRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem,
     StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
 };
 
@@ -273,6 +273,26 @@ impl AsyncScu {
     where
         F: FnMut(StoreRequest<'_>) -> Result<StoreResponse>,
     {
+        self.get_until(sop_class, query, |request| {
+            on_store(request).map(|response| (response, Continue::Yes))
+        })
+        .await
+    }
+
+    /// Send C-GET-RQ and invoke `on_store` for each C-STORE-RQ.
+    ///
+    /// Returning [`Continue::Cancel`] sends a C-CANCEL-RQ (PS3.7 9.3.2.3) and answers the
+    /// sub-operations already in flight; the final status is then the provider's answer, which is
+    /// `0xFE00` (Cancel) when it honoured the cancel.
+    pub async fn get_until<F>(
+        &mut self,
+        sop_class: &str,
+        query: &DataSet,
+        mut on_store: F,
+    ) -> Result<GetResult>
+    where
+        F: FnMut(StoreRequest<'_>) -> Result<(StoreResponse, Continue)>,
+    {
         let context = self
             .contexts
             .iter()
@@ -288,6 +308,8 @@ impl AsyncScu {
         self.send_data(context_id, &query_bytes).await?;
 
         let mut callback_error = None;
+        let mut cancel_requested = false;
+        let mut cancelled = false;
         loop {
             let (command, response_context) = self.read_any_command().await?;
             let field = dimse::command_field(&command)?;
@@ -340,7 +362,13 @@ impl AsyncScu {
                                 dimse::STATUS_CANNOT_UNDERSTAND
                             } else {
                                 match on_store(request) {
-                                    Ok(response) => response.status,
+                                    Ok((response, Continue::Yes)) => response.status,
+                                    Ok((response, decision)) => {
+                                        if decision == Continue::Cancel {
+                                            cancel_requested = true;
+                                        }
+                                        response.status
+                                    }
                                     Err(error) => {
                                         callback_error = Some(error);
                                         dimse::STATUS_CANNOT_UNDERSTAND
@@ -356,6 +384,11 @@ impl AsyncScu {
                         status,
                     )?;
                     self.send_command(response_context, &response).await?;
+                    if cancel_requested && !cancelled {
+                        let cancel = dimse::cancel_request(message_id)?;
+                        self.send_command(context_id, &cancel).await?;
+                        cancelled = true;
+                    }
                 }
                 other => {
                     return Err(Error::Dimse(format!(
@@ -376,6 +409,25 @@ impl AsyncScu {
         destination: &str,
         query: &DataSet,
     ) -> Result<MoveResult> {
+        self.move_until(sop_class, destination, query, |_| Continue::Yes)
+            .await
+    }
+
+    /// Send C-MOVE-RQ and invoke `on_response` for each pending C-MOVE-RSP.
+    ///
+    /// Returning [`Continue::Cancel`] sends a C-CANCEL-RQ (PS3.7 9.3.2.3) and stops after the
+    /// responses in flight; the final status is then the provider's answer, `0xFE00` (Cancel) when
+    /// it honoured the cancel.
+    pub async fn move_until<F>(
+        &mut self,
+        sop_class: &str,
+        destination: &str,
+        query: &DataSet,
+        mut on_response: F,
+    ) -> Result<MoveResult>
+    where
+        F: FnMut(&MoveResult) -> Continue,
+    {
         let context = self
             .contexts
             .iter()
@@ -390,16 +442,23 @@ impl AsyncScu {
         self.send_command(context_id, &command).await?;
         self.send_data(context_id, &query_bytes).await?;
 
+        let mut cancelled = false;
         loop {
             let command = self.read_command(context_id).await?;
             let response = dimse::check_move_response(&command, message_id)?;
+            let result = MoveResult {
+                status: response.status,
+                completed: response.completed,
+                failed: response.failed,
+                warning: response.warning,
+            };
             if !dimse::is_pending(response.status) {
-                return Ok(MoveResult {
-                    status: response.status,
-                    completed: response.completed,
-                    failed: response.failed,
-                    warning: response.warning,
-                });
+                return Ok(result);
+            }
+            if !cancelled && on_response(&result) == Continue::Cancel {
+                let cancel = dimse::cancel_request(message_id)?;
+                self.send_command(context_id, &cancel).await?;
+                cancelled = true;
             }
         }
     }
@@ -1074,6 +1133,7 @@ async fn serve_commands(
                             accepted,
                             dimse::MoveInvocation {
                                 context_id,
+                                message_id,
                                 sop_class: &sop_class,
                                 destination: &destination,
                                 has_data,
@@ -1463,7 +1523,7 @@ async fn handle_get(
 ) -> Result<GetResult> {
     let dimse::RequestInvocation {
         context_id,
-        message_id: _,
+        message_id,
         sop_class,
         has_data,
     } = invocation;
@@ -1536,6 +1596,10 @@ async fn handle_get(
         warning: 0,
     };
     for instance in instances {
+        if poll_cancel(stream, message_id, timeout).await? {
+            result.status = dimse::STATUS_CANCEL;
+            return Ok(result);
+        }
         let (store_context, store_syntax) = match accepted.iter().find_map(|context| {
             if context.abstract_syntax != instance.sop_class {
                 return None;
@@ -1609,6 +1673,7 @@ async fn handle_move(
 ) -> Result<MoveResult> {
     let dimse::MoveInvocation {
         context_id,
+        message_id,
         sop_class,
         destination,
         has_data,
@@ -1690,6 +1755,11 @@ async fn handle_move(
     };
 
     for instance in &attempt.instances {
+        if poll_cancel(stream, message_id, timeout).await? {
+            result.status = dimse::STATUS_CANCEL;
+            let _ = scu.release().await;
+            return Ok(result);
+        }
         let status = match scu
             .store(&instance.sop_class, &instance.sop_instance, &instance.data)
             .await

@@ -176,6 +176,7 @@ pub(crate) struct RequestInvocation<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MoveInvocation<'a> {
     pub(crate) context_id: u8,
+    pub(crate) message_id: u16,
     pub(crate) sop_class: &'a str,
     pub(crate) destination: &'a str,
     pub(crate) has_data: bool,
