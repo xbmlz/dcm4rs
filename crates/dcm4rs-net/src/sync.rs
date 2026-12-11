@@ -1,4 +1,5 @@
-//! Blocking `std::net` association negotiation, Verification and C-STORE (PS3.8, PS3.7).
+//! Blocking `std::net` association negotiation, Verification, C-STORE, C-FIND and C-GET
+//! (PS3.8, PS3.7).
 
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -9,11 +10,11 @@ use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{read_pdu, write_pdu, Pdu, Pdv};
 use crate::protocol::{
-    self, AcceptedContext, ContextProposal, FindRequest, ScpConfig, ScpHandler, ScuConfig,
-    StoreRequest, StoreResponse,
+    self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, ScpConfig,
+    ScpHandler, ScuConfig, StoreRequest, StoreResponse,
 };
 
-/// A DIMSE requestor for Verification, C-STORE and C-FIND.
+/// A DIMSE requestor for Verification, C-STORE, C-FIND and C-GET.
 ///
 /// [`Scu::connect`] proposes the Verification context; [`Scu::connect_with_contexts`] proposes
 /// arbitrary presentation contexts, such as a Storage SOP Class next to Verification.
@@ -160,6 +161,108 @@ impl Scu {
         }
     }
 
+    /// Send C-GET-RQ and invoke `on_store` for each C-STORE-RQ the peer sends.
+    ///
+    /// The association must have an accepted context for `sop_class`, plus presentation contexts
+    /// for the Storage SOP Classes the peer may send. Returns the final status and sub-operation
+    /// counts.
+    pub fn get<F>(&mut self, sop_class: &str, query: &DataSet, mut on_store: F) -> Result<GetResult>
+    where
+        F: FnMut(StoreRequest<'_>) -> Result<StoreResponse>,
+    {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let context_id = context.id;
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        let query_bytes = query.write(transfer_syntax)?;
+
+        let message_id = self.next_message_id();
+        let command = dimse::get_request(sop_class, message_id)?;
+        self.send_command(context_id, &command)?;
+        self.send_data(context_id, &query_bytes)?;
+
+        let mut callback_error = None;
+        loop {
+            let (command, response_context) = self.read_any_command()?;
+            let field = dimse::command_field(&command)?;
+            if field == dimse::C_GET_RESPONSE {
+                let response = dimse::check_get_response(&command, message_id)?;
+                if !dimse::is_pending(response.status) {
+                    if let Some(error) = callback_error {
+                        return Err(error);
+                    }
+                    return Ok(GetResult {
+                        status: response.status,
+                        completed: response.completed,
+                        failed: response.failed,
+                        warning: response.warning,
+                    });
+                }
+                continue;
+            }
+
+            match dimse::parse_command(&command)? {
+                Command::Store {
+                    message_id: store_message_id,
+                    sop_class: store_sop_class,
+                    sop_instance,
+                    has_data,
+                } => {
+                    let data = if has_data {
+                        self.read_data(response_context)?
+                    } else {
+                        Vec::new()
+                    };
+                    let status = match self
+                        .contexts
+                        .iter()
+                        .find(|context| context.id == response_context)
+                    {
+                        None => dimse::STATUS_CANNOT_UNDERSTAND,
+                        Some(context) if context.abstract_syntax != store_sop_class => {
+                            dimse::STATUS_SOP_CLASS_NOT_SUPPORTED
+                        }
+                        Some(_) if !has_data => dimse::STATUS_CANNOT_UNDERSTAND,
+                        Some(context) => {
+                            let request = StoreRequest {
+                                sop_class: &store_sop_class,
+                                sop_instance: &sop_instance,
+                                transfer_syntax: &context.transfer_syntax,
+                                data: &data,
+                            };
+                            if callback_error.is_some() {
+                                dimse::STATUS_CANNOT_UNDERSTAND
+                            } else {
+                                match on_store(request) {
+                                    Ok(response) => response.status,
+                                    Err(error) => {
+                                        callback_error = Some(error);
+                                        dimse::STATUS_CANNOT_UNDERSTAND
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    let response = dimse::store_response(
+                        &store_sop_class,
+                        &sop_instance,
+                        store_message_id,
+                        status,
+                    )?;
+                    self.send_command(response_context, &response)?;
+                }
+                other => {
+                    return Err(Error::Dimse(format!(
+                        "unexpected command during C-GET: {other:?}"
+                    )))
+                }
+            }
+        }
+    }
+
     /// Send A-RELEASE-RQ and wait for A-RELEASE-RP.
     pub fn release(&mut self) -> Result<()> {
         write_pdu(&mut self.stream, &Pdu::ReleaseRequest)?;
@@ -277,6 +380,47 @@ impl Scu {
             }
         }
     }
+
+    fn read_any_command(&mut self) -> Result<(Vec<u8>, u8)> {
+        let mut command = Vec::new();
+        let mut context_id = 0u8;
+        loop {
+            match read_pdu(&mut self.stream)? {
+                Pdu::PData(pdvs) => {
+                    let mut last = false;
+                    for pdv in pdvs {
+                        if !pdv.command {
+                            return Err(Error::Dimse(
+                                "the peer sent a data set where a command was expected".to_owned(),
+                            ));
+                        }
+                        context_id = pdv.context_id;
+                        command.extend_from_slice(&pdv.data);
+                        last |= pdv.last;
+                    }
+                    if last {
+                        return Ok((command, context_id));
+                    }
+                }
+                Pdu::ReleaseRequest => {
+                    let _ = write_pdu(&mut self.stream, &Pdu::ReleaseResponse);
+                    return Err(Error::Dimse(
+                        "the peer released the association during a request".to_owned(),
+                    ));
+                }
+                Pdu::Abort { source, reason } => {
+                    return Err(Error::Dimse(format!(
+                        "the peer aborted (source {source}, reason {reason})"
+                    )))
+                }
+                other => {
+                    return Err(Error::Pdu(format!(
+                        "unexpected PDU during a request: {other:?}"
+                    )))
+                }
+            }
+        }
+    }
 }
 
 /// A DIMSE provider for Verification and whatever services its [`ScpHandler`] supports.
@@ -361,6 +505,7 @@ fn serve_commands(
     accepted: &[AcceptedContext],
     handler: &dyn ScpHandler,
 ) -> Result<()> {
+    let mut next_message_id = 1u16;
     loop {
         match read_pdu(stream)? {
             Pdu::PData(pdvs) => {
@@ -424,7 +569,7 @@ fn serve_commands(
                             config,
                             handler,
                             accepted,
-                            dimse::FindInvocation {
+                            dimse::RequestInvocation {
                                 context_id,
                                 message_id,
                                 sop_class: &sop_class,
@@ -432,6 +577,34 @@ fn serve_commands(
                             },
                         )?;
                         let response = dimse::find_response(&sop_class, message_id, status, false)?;
+                        send_command(stream, context_id, &response, config.max_pdu_length)?;
+                    }
+                    Command::Get {
+                        message_id,
+                        sop_class,
+                        has_data,
+                    } => {
+                        let result = handle_get(
+                            stream,
+                            config,
+                            handler,
+                            accepted,
+                            dimse::RequestInvocation {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                has_data,
+                            },
+                            &mut next_message_id,
+                        )?;
+                        let response = dimse::get_response(
+                            &sop_class,
+                            message_id,
+                            result.status,
+                            result.completed,
+                            result.failed,
+                            result.warning,
+                        )?;
                         send_command(stream, context_id, &response, config.max_pdu_length)?;
                     }
                     Command::Unsupported { field } => {
@@ -517,9 +690,9 @@ fn handle_find(
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
-    invocation: dimse::FindInvocation<'_>,
+    invocation: dimse::RequestInvocation<'_>,
 ) -> Result<u16> {
-    let dimse::FindInvocation {
+    let dimse::RequestInvocation {
         context_id,
         message_id,
         sop_class,
@@ -561,6 +734,169 @@ fn handle_find(
         send_data(stream, context_id, &encoded, config.max_pdu_length)?;
     }
     Ok(dimse::STATUS_SUCCESS)
+}
+
+fn handle_get(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    invocation: dimse::RequestInvocation<'_>,
+    next_message_id: &mut u16,
+) -> Result<GetResult> {
+    let dimse::RequestInvocation {
+        context_id,
+        message_id: _,
+        sop_class,
+        has_data,
+    } = invocation;
+    let context = match accepted.iter().find(|context| context.id == context_id) {
+        Some(context) if context.abstract_syntax == sop_class => context,
+        Some(_) => {
+            return Ok(GetResult {
+                status: dimse::STATUS_SOP_CLASS_NOT_SUPPORTED,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+        None => {
+            return Ok(GetResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    let transfer_syntax = match protocol::parse_transfer_syntax(&context.transfer_syntax) {
+        Ok(syntax) => syntax,
+        Err(_) => {
+            return Ok(GetResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    let query = if has_data {
+        let data = read_data(stream)?;
+        match DataSet::read(&data, transfer_syntax) {
+            Ok(query) => query,
+            Err(_) => {
+                return Ok(GetResult {
+                    status: dimse::STATUS_CANNOT_UNDERSTAND,
+                    completed: 0,
+                    failed: 0,
+                    warning: 0,
+                })
+            }
+        }
+    } else {
+        DataSet::new()
+    };
+
+    let instances = match handler.get(GetRequest {
+        sop_class,
+        query: &query,
+    }) {
+        Ok(instances) => instances,
+        Err(_) => {
+            return Ok(GetResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+
+    let mut result = GetResult {
+        status: dimse::STATUS_SUCCESS,
+        completed: 0,
+        failed: 0,
+        warning: 0,
+    };
+    for instance in instances {
+        let (store_context, store_syntax) = match accepted.iter().find_map(|context| {
+            if context.abstract_syntax != instance.sop_class {
+                return None;
+            }
+            protocol::parse_transfer_syntax(&context.transfer_syntax)
+                .ok()
+                .map(|syntax| (context, syntax))
+        }) {
+            Some(pair) => pair,
+            None => {
+                result.failed = result.failed.saturating_add(1);
+                continue;
+            }
+        };
+        let data = match instance.data.write(store_syntax) {
+            Ok(data) => data,
+            Err(_) => {
+                result.failed = result.failed.saturating_add(1);
+                continue;
+            }
+        };
+        let store_message_id = take_message_id(next_message_id);
+        let command = dimse::store_request(
+            &instance.sop_class,
+            &instance.sop_instance,
+            store_message_id,
+        )?;
+        send_command(stream, store_context.id, &command, config.max_pdu_length)?;
+        send_data(stream, store_context.id, &data, config.max_pdu_length)?;
+
+        let status = read_store_response(stream, store_context.id, store_message_id)?;
+        match dimse::store_outcome(status) {
+            dimse::StoreOutcome::Success => result.completed = result.completed.saturating_add(1),
+            dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
+            dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
+        }
+    }
+
+    result.status = if result.failed > 0 {
+        dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS
+    } else if result.warning > 0 {
+        dimse::STATUS_WARNING
+    } else {
+        dimse::STATUS_SUCCESS
+    };
+    Ok(result)
+}
+
+fn read_store_response(stream: &mut TcpStream, context_id: u8, message_id: u16) -> Result<u16> {
+    match read_pdu(stream)? {
+        Pdu::PData(pdvs) => {
+            let (command, response_context) = read_command_pdvs(stream, pdvs)?;
+            if response_context != context_id {
+                return Err(Error::Dimse(format!(
+                    "C-STORE-RSP on context {response_context}, expected {context_id}"
+                )));
+            }
+            dimse::check_store_response(&command, message_id)
+        }
+        Pdu::ReleaseRequest => {
+            let _ = write_pdu(stream, &Pdu::ReleaseResponse);
+            Err(Error::Dimse(
+                "the peer released the association during a request".to_owned(),
+            ))
+        }
+        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
+            "the peer aborted (source {source}, reason {reason})"
+        ))),
+        other => Err(Error::Pdu(format!(
+            "unexpected PDU while reading a C-STORE response: {other:?}"
+        ))),
+    }
+}
+
+fn take_message_id(next: &mut u16) -> u16 {
+    let message_id = *next;
+    *next = next.wrapping_add(1);
+    message_id
 }
 
 fn send_data(
@@ -811,6 +1147,270 @@ mod tests {
             transfer_syntaxes: vec![transfer_syntax.to_owned()],
             result: CONTEXT_ACCEPTED,
         }
+    }
+
+    const GET: &str = "1.2.840.10008.5.1.4.1.2.2.3";
+    const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
+
+    fn connect_for_get(addr: SocketAddr) -> Scu {
+        let proposals = [
+            ContextProposal::new(1, GET, &[EXPLICIT_LE]),
+            ContextProposal::new(3, CT, &[EXPLICIT_LE]),
+        ];
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate")
+    }
+
+    fn get_setup(stream: &mut TcpStream) -> u16 {
+        let _ = read_pdu(stream).expect("association request");
+        write_pdu(
+            stream,
+            &acceptance(vec![context(1, EXPLICIT_LE), context(3, EXPLICIT_LE)]),
+        )
+        .expect("accept");
+        let command = command_bytes(read_pdu(stream).expect("get command"));
+        let set = dimse::decode(&command).expect("decode get command");
+        let message_id = set.u16(dimse::MESSAGE_ID).expect("message id");
+        let _ = read_pdu(stream).expect("query");
+        message_id
+    }
+
+    fn c_store_command(message_id: u16, has_data: bool) -> Vec<u8> {
+        let mut set = DataSet::new();
+        let _ = set.set(dimse::AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(CT));
+        let _ = set.set(
+            dimse::AFFECTED_SOP_INSTANCE_UID,
+            Vr::Ui,
+            Value::from_str("1.2.3"),
+        );
+        let _ = set.set(
+            dimse::COMMAND_FIELD,
+            Vr::Us,
+            Value::from_u16s(&[dimse::C_STORE_REQUEST]),
+        );
+        let _ = set.set(dimse::MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+        let _ = set.set(
+            dimse::COMMAND_DATA_SET_TYPE,
+            Vr::Us,
+            Value::from_u16s(&[if has_data {
+                dimse::DATA_SET_PRESENT
+            } else {
+                dimse::NO_DATA_SET
+            }]),
+        );
+        dimse::encode(&set).expect("store command")
+    }
+
+    fn get_response_command(message_id: u16, status: u16) -> Vec<u8> {
+        dimse::get_response("1.2.3", message_id, status, 0, 0, 0).expect("get response")
+    }
+
+    fn send_command_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+        write_pdu(
+            stream,
+            &Pdu::PData(vec![Pdv {
+                context_id,
+                command: true,
+                last: true,
+                data,
+            }]),
+        )
+        .expect("command");
+    }
+
+    fn send_data_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+        write_pdu(
+            stream,
+            &Pdu::PData(vec![Pdv {
+                context_id,
+                command: false,
+                last: true,
+                data,
+            }]),
+        )
+        .expect("data");
+    }
+
+    fn encoded_dataset() -> Vec<u8> {
+        let mut dataset = DataSet::new();
+        let _ = dataset.set(PATIENT_NAME, Vr::Pn, Value::from_str("GET^PATIENT"));
+        dataset
+            .write(TransferSyntax::ExplicitVrLittleEndian)
+            .expect("data set")
+    }
+
+    #[test]
+    fn a_pending_get_response_is_ignored() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_PENDING),
+            );
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_SUCCESS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let result = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect("get");
+        assert!(result.is_success());
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_c_store_without_data_is_answered() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(stream, 3, c_store_command(message_id, false));
+
+            let response = command_bytes(read_pdu(stream).expect("c-store response"));
+            let set = dimse::decode(&response).expect("decode c-store response");
+            assert_eq!(
+                set.u16(dimse::COMMAND_FIELD).expect("command field"),
+                dimse::C_STORE_RESPONSE
+            );
+            assert_eq!(
+                set.u16(dimse::STATUS).expect("status"),
+                dimse::STATUS_CANNOT_UNDERSTAND
+            );
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_SUCCESS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let mut called = false;
+        let result = scu
+            .get(GET, &DataSet::new(), |_request| {
+                called = true;
+                Ok(StoreResponse::success())
+            })
+            .expect("get");
+        assert!(!called);
+        assert!(result.is_success());
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_second_c_store_after_a_callback_error_is_answered() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            let data = encoded_dataset();
+            send_command_set(stream, 3, c_store_command(10, true));
+            send_data_set(stream, 3, data.clone());
+            let _ = read_pdu(stream).expect("first c-store response");
+
+            send_command_set(stream, 3, c_store_command(11, true));
+            send_data_set(stream, 3, data);
+            let _ = read_pdu(stream).expect("second c-store response");
+
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(GET, &DataSet::new(), |_request| {
+                Err(Error::Dimse("stop storing".to_owned()))
+            })
+            .expect_err("the callback error");
+        assert!(matches!(error, Error::Dimse(_)));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_get_aborted_by_the_peer_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            write_pdu(
+                stream,
+                &Pdu::Abort {
+                    source: 2,
+                    reason: 0,
+                },
+            )
+            .expect("abort");
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("abort");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("aborted")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_get_released_by_the_peer_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            write_pdu(stream, &Pdu::ReleaseRequest).expect("release request");
+            let _ = read_pdu(stream).expect("release response");
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("release");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("released")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_data_set_where_a_command_is_expected_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            send_data_set(stream, 1, vec![0]);
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("data set");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("data set")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn an_unexpected_command_during_get_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(
+                stream,
+                1,
+                dimse::echo_request(message_id).expect("echo request"),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("unexpected command");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("unexpected command")));
+        handle.join().expect("server thread");
     }
 
     const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";

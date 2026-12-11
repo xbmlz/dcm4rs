@@ -1,8 +1,8 @@
 //! DICOM upper layer (PS3.8) and DIMSE (PS3.7) over TCP.
 //!
 //! This is the first slice of the package the README has always promised: association
-//! negotiation, the Verification service (C-ECHO), C-STORE and C-FIND, as both requestor and
-//! provider.
+//! negotiation, the Verification service (C-ECHO), C-STORE, C-FIND and C-GET, as both requestor
+//! and provider.
 //!
 //! Two transports share the same protocol code:
 //!
@@ -18,7 +18,7 @@
 //! # Ok::<(), dcm4rs_net::Error>(())
 //! ```
 //!
-//! C-GET and C-MOVE are not implemented yet.
+//! C-MOVE is not implemented yet.
 
 #![forbid(unsafe_code)]
 #![deny(rust_2018_idioms)]
@@ -36,8 +36,8 @@ mod asynchronous;
 
 pub use error::{Error, Result};
 pub use protocol::{
-    AcceptedContext, ContextProposal, FindRequest, ScpConfig, ScpHandler, ScuConfig, StoreRequest,
-    StoreResponse,
+    AcceptedContext, ContextProposal, FindRequest, GetInstance, GetRequest, GetResult, ScpConfig,
+    ScpHandler, ScuConfig, StoreRequest, StoreResponse,
 };
 pub use sync::{Scp, Scu};
 

@@ -1,4 +1,4 @@
-//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE and C-FIND.
+//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND and C-GET.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -15,9 +15,15 @@ pub(crate) const PRIORITY: Tag = Tag::new(0x0000, 0x0700);
 pub(crate) const COMMAND_DATA_SET_TYPE: Tag = Tag::new(0x0000, 0x0800);
 pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
 pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
+pub(crate) const NUMBER_OF_REMAINING_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1020);
+pub(crate) const NUMBER_OF_COMPLETED_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1021);
+pub(crate) const NUMBER_OF_FAILED_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1022);
+pub(crate) const NUMBER_OF_WARNING_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1023);
 
 pub(crate) const C_STORE_REQUEST: u16 = 0x0001;
 pub(crate) const C_STORE_RESPONSE: u16 = 0x8001;
+pub(crate) const C_GET_REQUEST: u16 = 0x0010;
+pub(crate) const C_GET_RESPONSE: u16 = 0x8010;
 pub(crate) const C_FIND_REQUEST: u16 = 0x0020;
 pub(crate) const C_FIND_RESPONSE: u16 = 0x8020;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
@@ -27,6 +33,8 @@ pub(crate) const STATUS_PENDING: u16 = 0xFF00;
 pub(crate) const STATUS_PENDING_WARNING: u16 = 0xFF01;
 pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
 pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
+pub(crate) const STATUS_WARNING: u16 = 0xB000;
+pub(crate) const STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS: u16 = 0xA702;
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
 pub(crate) const DATA_SET_PRESENT: u16 = 0x0000;
 pub(crate) const PRIORITY_MEDIUM: u16 = 0x0000;
@@ -48,6 +56,11 @@ pub(crate) enum Command {
         sop_class: String,
         has_data: bool,
     },
+    Get {
+        message_id: u16,
+        sop_class: String,
+        has_data: bool,
+    },
     Unsupported {
         field: u16,
     },
@@ -60,13 +73,30 @@ pub(crate) struct Response {
     pub(crate) has_data: bool,
 }
 
-/// The fields of a C-FIND-RQ a provider needs to answer it.
+/// The fields of a C-GET response this crate needs.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FindInvocation<'a> {
+pub(crate) struct GetResponse {
+    pub(crate) status: u16,
+    pub(crate) completed: u16,
+    pub(crate) failed: u16,
+    pub(crate) warning: u16,
+}
+
+/// The fields of a C-FIND or C-GET request a provider needs to answer it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RequestInvocation<'a> {
     pub(crate) context_id: u8,
     pub(crate) message_id: u16,
     pub(crate) sop_class: &'a str,
     pub(crate) has_data: bool,
+}
+
+/// How a C-STORE sub-operation finished during a C-GET.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreOutcome {
+    Success,
+    Warning,
+    Failure,
 }
 
 /// Build a C-ECHO-RQ command set.
@@ -238,6 +268,104 @@ pub(crate) fn is_pending(status: u16) -> bool {
     matches!(status, STATUS_PENDING | STATUS_PENDING_WARNING)
 }
 
+/// Build a C-GET-RQ command set. The identifier follows the command on the association.
+pub(crate) fn get_request(sop_class: &str, message_id: u16) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_GET_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(PRIORITY, Vr::Us, Value::from_u16s(&[PRIORITY_MEDIUM]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build a C-GET-RSP command set with the sub-operation counts.
+pub(crate) fn get_response(
+    sop_class: &str,
+    message_id: u16,
+    status: u16,
+    completed: u16,
+    failed: u16,
+    warning: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_GET_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    let _ = set.set(
+        NUMBER_OF_REMAINING_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[0]),
+    );
+    let _ = set.set(
+        NUMBER_OF_COMPLETED_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[completed]),
+    );
+    let _ = set.set(
+        NUMBER_OF_FAILED_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[failed]),
+    );
+    let _ = set.set(
+        NUMBER_OF_WARNING_SUBOPERATIONS,
+        Vr::Us,
+        Value::from_u16s(&[warning]),
+    );
+    encode(&set)
+}
+
+/// Validate a C-GET-RSP and return its status and sub-operation counts.
+pub(crate) fn check_get_response(command: &[u8], message_id: u16) -> Result<GetResponse> {
+    let set = decode(command)?;
+    let field = set.u16(COMMAND_FIELD)?;
+    if field != C_GET_RESPONSE {
+        return Err(Error::Dimse(format!(
+            "expected C-GET-RSP, got command field 0x{field:04X}"
+        )));
+    }
+    let responded = set.u16(MESSAGE_ID_BEING_RESPONDED_TO)?;
+    if responded != message_id {
+        return Err(Error::Dimse(format!(
+            "the response answers message {responded}, expected {message_id}"
+        )));
+    }
+    Ok(GetResponse {
+        status: set.u16(STATUS)?,
+        completed: set.u16(NUMBER_OF_COMPLETED_SUBOPERATIONS)?,
+        failed: set.u16(NUMBER_OF_FAILED_SUBOPERATIONS)?,
+        warning: set.u16(NUMBER_OF_WARNING_SUBOPERATIONS)?,
+    })
+}
+
+/// The command field of a command set, without parsing the rest.
+pub(crate) fn command_field(command: &[u8]) -> Result<u16> {
+    Ok(decode(command)?.u16(COMMAND_FIELD)?)
+}
+
+/// Classify the status of a C-STORE sub-operation in a C-GET.
+pub(crate) fn store_outcome(status: u16) -> StoreOutcome {
+    match status {
+        STATUS_SUCCESS => StoreOutcome::Success,
+        0x0001 | 0x0002 | 0xB000..=0xBFFF => StoreOutcome::Warning,
+        _ => StoreOutcome::Failure,
+    }
+}
+
 /// Parse a command set into the service it requests.
 pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
     let set = decode(command)?;
@@ -250,6 +378,11 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             message_id: set.u16(MESSAGE_ID)?,
             sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        C_GET_REQUEST => Ok(Command::Get {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
         C_FIND_REQUEST => Ok(Command::Find {
@@ -323,6 +456,57 @@ mod tests {
             check_store_response(&response, 8),
             Err(Error::Dimse(_))
         ));
+    }
+
+    #[test]
+    fn a_get_command_round_trips() {
+        let command = get_request("1.2.3", 7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::Get {
+                message_id,
+                sop_class,
+                has_data,
+            } => {
+                assert_eq!(message_id, 7);
+                assert_eq!(sop_class, "1.2.3");
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let response = get_response("1.2.3", 7, STATUS_SUCCESS, 2, 1, 0).expect("response");
+        let response = check_get_response(&response, 7).expect("check");
+        assert_eq!(response.status, STATUS_SUCCESS);
+        assert_eq!(response.completed, 2);
+        assert_eq!(response.failed, 1);
+        assert_eq!(response.warning, 0);
+        assert_eq!(command_field(&command).expect("field"), C_GET_REQUEST);
+    }
+
+    #[test]
+    fn a_wrong_get_response_is_rejected() {
+        let response = echo_response(7).expect("echo response");
+        assert!(matches!(
+            check_get_response(&response, 7),
+            Err(Error::Dimse(_))
+        ));
+
+        let response = get_response("1.2.3", 7, STATUS_SUCCESS, 0, 0, 0).expect("get response");
+        assert!(matches!(
+            check_get_response(&response, 8),
+            Err(Error::Dimse(_))
+        ));
+    }
+
+    #[test]
+    fn store_outcomes_are_classified() {
+        assert_eq!(store_outcome(STATUS_SUCCESS), StoreOutcome::Success);
+        assert_eq!(store_outcome(0x0001), StoreOutcome::Warning);
+        assert_eq!(store_outcome(0xB000), StoreOutcome::Warning);
+        assert_eq!(
+            store_outcome(STATUS_CANNOT_UNDERSTAND),
+            StoreOutcome::Failure
+        );
     }
 
     #[test]
