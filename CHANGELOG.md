@@ -7,11 +7,14 @@
 - `dcm4rs-cli` now builds a `dcm4rs` binary (`info`, `dump`, `decompress`) and can be installed
   with `cargo install dcm4rs-cli`. The package was called `cli` and was not published.
 - `dcm4rs-net`, a new package implementing the DICOM upper layer: A-ASSOCIATE negotiation,
-  P-DATA-TF, release and abort, the Verification service (C-ECHO), C-STORE, C-FIND and C-GET, as
-  both requestor and provider. C-STORE, C-FIND and the instances of a C-GET are delivered to an
-  `ScpHandler` implementation. The blocking API uses `std::net`; the `tokio` feature adds
-  `AsyncScu` and `AsyncScp` for sharing a runtime with a web framework. C-MOVE is not implemented
-  yet, and the package is not published.
+  P-DATA-TF, release and abort, the Verification service (C-ECHO), C-STORE, C-FIND, C-GET and
+  C-MOVE, as both requestor and provider. C-STORE, C-FIND and the instances of a C-GET are
+  delivered to an `ScpHandler` implementation. The blocking API uses `std::net`; the `tokio`
+  feature adds `AsyncScu` and `AsyncScp` for sharing a runtime with a web framework. The package is
+  not published.
+- C-MOVE in `dcm4rs-net`: a provider resolves the Move Destination AE through
+  `ScpHandler::move_destination` and sends the instances to that address over a new Storage
+  association; the requestor returns the final status and sub-operation counts.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.

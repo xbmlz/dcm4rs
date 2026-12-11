@@ -1,5 +1,6 @@
 //! Transport-independent association negotiation, Verification and C-STORE helpers.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use dcm4rs::{DataSet, TransferSyntax};
@@ -131,7 +132,18 @@ pub struct GetRequest<'a> {
     pub query: &'a DataSet,
 }
 
-/// One instance a [`ScpHandler`] returns for a C-GET.
+/// A C-MOVE request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct MoveRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The parsed identifier data set.
+    pub query: &'a DataSet,
+    /// The Move Destination AE title from the command set.
+    pub destination: &'a str,
+}
+
+/// One instance a [`ScpHandler`] returns for a C-GET or C-MOVE.
 #[derive(Clone, Debug)]
 pub struct GetInstance {
     /// SOP Class UID of the instance.
@@ -156,6 +168,27 @@ pub struct GetResult {
 }
 
 impl GetResult {
+    /// Whether the status is success.
+    pub fn is_success(&self) -> bool {
+        self.status == dimse::STATUS_SUCCESS
+    }
+}
+
+/// The final status and sub-operation counts of a C-MOVE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveResult {
+    /// DIMSE status (PS3.7 C.4); `0x0000` is success and `0xA801` means the destination is
+    /// unknown.
+    pub status: u16,
+    /// Instances stored successfully.
+    pub completed: u16,
+    /// Instances that could not be stored.
+    pub failed: u16,
+    /// Instances stored with a warning.
+    pub warning: u16,
+}
+
+impl MoveResult {
     /// Whether the status is success.
     pub fn is_success(&self) -> bool {
         self.status == dimse::STATUS_SUCCESS
@@ -212,6 +245,20 @@ pub trait ScpHandler: Send + Sync {
     fn get(&self, request: GetRequest<'_>) -> Result<Vec<GetInstance>> {
         let _ = request;
         Err(Error::Dimse("C-GET is not supported".to_owned()))
+    }
+
+    /// Resolve a Move Destination AE title to the address the provider connects to. The default
+    /// reports the destination as unknown, which becomes a `0xA801` response.
+    fn move_destination(&self, ae: &str) -> Option<SocketAddr> {
+        let _ = ae;
+        None
+    }
+
+    /// Handle a C-MOVE request and return the instances to send to the destination. The default
+    /// rejects it.
+    fn move_instances(&self, request: MoveRequest<'_>) -> Result<Vec<GetInstance>> {
+        let _ = request;
+        Err(Error::Dimse("C-MOVE is not supported".to_owned()))
     }
 }
 
@@ -700,6 +747,24 @@ mod extra_tests {
             })
             .unwrap_err();
         assert!(matches!(error, Error::Dimse(message) if message.contains("C-GET")));
+    }
+
+    #[test]
+    fn the_default_move_is_rejected() {
+        let query = DataSet::new();
+        let error = ()
+            .move_instances(MoveRequest {
+                sop_class: "1.2.3",
+                query: &query,
+                destination: "DESTINATION",
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::Dimse(message) if message.contains("C-MOVE")));
+    }
+
+    #[test]
+    fn the_default_move_destination_is_unknown() {
+        assert!(().move_destination("DESTINATION").is_none());
     }
 
     #[test]

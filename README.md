@@ -284,8 +284,10 @@ set over an accepted Storage presentation context. C-FIND queries go to `ScpHand
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
 returns the final status. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
 sub-operations over the association and `Scu::get` delivers each one to a store callback, then
-returns the status and sub-operation counts. C-MOVE is not implemented yet, and the package stays
-`publish = false` until the rest of the services land.
+returns the status and sub-operation counts. C-MOVE goes through `ScpHandler::move_instances`: the
+provider resolves the Move Destination AE with `move_destination`, opens a new Storage association
+to it and stores each instance, while `Scu::send_move` returns the status and sub-operation counts.
+The package stays `publish = false` until it is released.
 
 ## Contributing
 
@@ -338,12 +340,9 @@ JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit a
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
-C-FIND and C-GET, as both requestor and provider.
-
-Not implemented yet:
-
-- C-MOVE in `dcm4rs-net`, which currently provides association negotiation, C-ECHO, C-STORE,
-  C-FIND and C-GET.
+C-FIND, C-GET and C-MOVE, as both requestor and provider. A C-MOVE provider resolves the Move
+Destination AE through `ScpHandler::move_destination` and sends the instances to it over a new
+Storage association; the requestor receives the final status and sub-operation counts.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

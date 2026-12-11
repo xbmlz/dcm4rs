@@ -1,4 +1,4 @@
-//! Tokio association negotiation, Verification, C-STORE, C-FIND and C-GET.
+//! Tokio association negotiation, Verification, C-STORE, C-FIND, C-GET and C-MOVE.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,8 +12,8 @@ use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{decode_pdu, encode_pdu, parse_header, Pdu, Pdv};
 use crate::protocol::{
-    self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, ScpConfig,
-    ScpHandler, ScuConfig, StoreRequest, StoreResponse,
+    self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
+    MoveResult, ScpConfig, ScpHandler, ScuConfig, StoreRequest, StoreResponse,
 };
 
 fn timed_out(what: &str) -> Error {
@@ -60,7 +60,7 @@ async fn write_pdu(
     Ok(())
 }
 
-/// A Tokio DIMSE requestor for Verification, C-STORE, C-FIND and C-GET.
+/// A Tokio DIMSE requestor for Verification, C-STORE, C-FIND, C-GET and C-MOVE.
 #[derive(Debug)]
 pub struct AsyncScu {
     stream: TcpStream,
@@ -311,6 +311,46 @@ impl AsyncScu {
                         "unexpected command during C-GET: {other:?}"
                     )))
                 }
+            }
+        }
+    }
+
+    /// Send C-MOVE-RQ and wait for the C-MOVE-RSPs.
+    ///
+    /// The peer sends the instances to the move destination AE, not on this association. To
+    /// receive them, point `destination` at an [`AsyncScp`] this process serves. The association
+    /// must have an accepted context for `sop_class`. Returns the final status and sub-operation
+    /// counts.
+    pub async fn send_move(
+        &mut self,
+        sop_class: &str,
+        destination: &str,
+        query: &DataSet,
+    ) -> Result<MoveResult> {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let context_id = context.id;
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        let query_bytes = query.write(transfer_syntax)?;
+
+        let message_id = self.next_message_id();
+        let command = dimse::move_request(sop_class, destination, message_id)?;
+        self.send_command(context_id, &command).await?;
+        self.send_data(context_id, &query_bytes).await?;
+
+        loop {
+            let command = self.read_command(context_id).await?;
+            let response = dimse::check_move_response(&command, message_id)?;
+            if !dimse::is_pending(response.status) {
+                return Ok(MoveResult {
+                    status: response.status,
+                    completed: response.completed,
+                    failed: response.failed,
+                    warning: response.warning,
+                });
             }
         }
     }
@@ -568,7 +608,14 @@ async fn serve_connection(
             reason,
         });
     }
-    serve_commands(stream, config, &accepted, handler.as_ref()).await
+    serve_commands(
+        stream,
+        config,
+        &accepted,
+        handler.as_ref(),
+        &request.called_ae,
+    )
+    .await
 }
 
 async fn serve_commands(
@@ -576,6 +623,7 @@ async fn serve_commands(
     config: ScpConfig,
     accepted: &[AcceptedContext],
     handler: &dyn ScpHandler,
+    own_ae: &str,
 ) -> Result<()> {
     let mut next_message_id = 1u16;
     loop {
@@ -696,6 +744,44 @@ async fn serve_commands(
                         )
                         .await?;
                         let response = dimse::get_response(
+                            &sop_class,
+                            message_id,
+                            result.status,
+                            result.completed,
+                            result.failed,
+                            result.warning,
+                        )?;
+                        send_command(
+                            &mut stream,
+                            context_id,
+                            &response,
+                            config.max_pdu_length,
+                            config.timeout,
+                        )
+                        .await?;
+                    }
+                    Command::Move {
+                        message_id,
+                        sop_class,
+                        has_data,
+                        destination,
+                    } => {
+                        let result = handle_move(
+                            &mut stream,
+                            &config,
+                            handler,
+                            accepted,
+                            dimse::RequestInvocation {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                has_data,
+                            },
+                            &destination,
+                            own_ae,
+                        )
+                        .await?;
+                        let response = dimse::move_response(
                             &sop_class,
                             message_id,
                             result.status,
@@ -982,6 +1068,181 @@ async fn handle_get(
             dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
         }
     }
+
+    result.status = if result.failed > 0 {
+        dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS
+    } else if result.warning > 0 {
+        dimse::STATUS_WARNING
+    } else {
+        dimse::STATUS_SUCCESS
+    };
+    Ok(result)
+}
+
+async fn handle_move(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    invocation: dimse::RequestInvocation<'_>,
+    destination: &str,
+    own_ae: &str,
+) -> Result<MoveResult> {
+    let dimse::RequestInvocation {
+        context_id,
+        message_id: _,
+        sop_class,
+        has_data,
+    } = invocation;
+    let context = match accepted.iter().find(|context| context.id == context_id) {
+        Some(context) if context.abstract_syntax == sop_class => context,
+        Some(_) => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_SOP_CLASS_NOT_SUPPORTED,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+        None => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    let transfer_syntax = match protocol::parse_transfer_syntax(&context.transfer_syntax) {
+        Ok(syntax) => syntax,
+        Err(_) => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    let query = if has_data {
+        let data = read_data(stream, config.timeout).await?;
+        match DataSet::read(&data, transfer_syntax) {
+            Ok(query) => query,
+            Err(_) => {
+                return Ok(MoveResult {
+                    status: dimse::STATUS_CANNOT_UNDERSTAND,
+                    completed: 0,
+                    failed: 0,
+                    warning: 0,
+                })
+            }
+        }
+    } else {
+        DataSet::new()
+    };
+
+    let address = match handler.move_destination(destination) {
+        Some(address) => address,
+        None => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_MOVE_DESTINATION_UNKNOWN,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    let instances = match handler.move_instances(MoveRequest {
+        sop_class,
+        query: &query,
+        destination,
+    }) {
+        Ok(instances) => instances,
+        Err(_) => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_CANNOT_UNDERSTAND,
+                completed: 0,
+                failed: 0,
+                warning: 0,
+            })
+        }
+    };
+    if instances.is_empty() {
+        return Ok(MoveResult {
+            status: dimse::STATUS_SUCCESS,
+            completed: 0,
+            failed: 0,
+            warning: 0,
+        });
+    }
+
+    // The sub-operations run over their own association to the destination, so propose one
+    // presentation context per Storage SOP Class the handler returned.
+    let proposals = {
+        let mut classes: Vec<&str> = Vec::new();
+        for instance in &instances {
+            if !classes.contains(&instance.sop_class.as_str()) {
+                classes.push(&instance.sop_class);
+            }
+        }
+        let mut proposals = Vec::with_capacity(classes.len());
+        let mut next_id = 1u8;
+        for class in &classes {
+            if next_id > 253 {
+                break;
+            }
+            proposals.push(ContextProposal::new(
+                next_id,
+                *class,
+                &protocol::SUPPORTED_TRANSFER_SYNTAXES,
+            ));
+            next_id = next_id.saturating_add(2);
+        }
+        proposals
+    };
+
+    let scu_config = ScuConfig {
+        calling_ae: own_ae.to_owned(),
+        called_ae: destination.to_owned(),
+        timeout: config.timeout,
+    };
+    let mut scu = match AsyncScu::connect_with_contexts(address, &scu_config, &proposals).await {
+        Ok(scu) => scu,
+        Err(_) => {
+            return Ok(MoveResult {
+                status: dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS,
+                completed: 0,
+                failed: u16::try_from(instances.len()).unwrap_or(u16::MAX),
+                warning: 0,
+            })
+        }
+    };
+
+    let mut result = MoveResult {
+        status: dimse::STATUS_SUCCESS,
+        completed: 0,
+        failed: 0,
+        warning: 0,
+    };
+    for instance in instances {
+        let status = match scu
+            .store(&instance.sop_class, &instance.sop_instance, &instance.data)
+            .await
+        {
+            Ok(response) => response.status,
+            Err(_) => {
+                result.failed = result.failed.saturating_add(1);
+                continue;
+            }
+        };
+        match dimse::store_outcome(status) {
+            dimse::StoreOutcome::Success => result.completed = result.completed.saturating_add(1),
+            dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
+            dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
+        }
+    }
+    // The sub-association is finished; a failed release does not change the counts.
+    let _ = scu.release().await;
 
     result.status = if result.failed > 0 {
         dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS
