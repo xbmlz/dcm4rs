@@ -1449,8 +1449,9 @@ fn handle_get(
         failed: 0,
         warning: 0,
     };
+    let mut cancelled = false;
     for instance in instances {
-        if poll_cancel(stream, message_id)? {
+        if cancelled || poll_cancel(stream, message_id)? {
             result.status = dimse::STATUS_CANCEL;
             return Ok(result);
         }
@@ -1484,37 +1485,38 @@ fn handle_get(
         send_command(stream, store_context.id, &command, config.max_pdu_length)?;
         send_data(stream, store_context.id, &data, config.max_pdu_length)?;
 
-        let status = match read_pdu(stream)? {
-            Pdu::PData(pdvs) => {
-                let (command, response_context) = read_command_pdvs(stream, pdvs)?;
-                match dimse::parse_command(&command)? {
-                    Command::Cancel {
-                        message_id: cancelled,
-                    } if cancelled == message_id => {
-                        result.status = dimse::STATUS_CANCEL;
-                        return Ok(result);
-                    }
-                    _ => {
-                        check_store_context(response_context, store_context.id)?;
-                        dimse::check_store_response(&command, store_message_id)?
+        let status = loop {
+            match read_pdu(stream)? {
+                Pdu::PData(pdvs) => {
+                    let (command, response_context) = read_command_pdvs(stream, pdvs)?;
+                    match dimse::parse_command(&command)? {
+                        Command::Cancel {
+                            message_id: cancelled_id,
+                        } if cancelled_id == message_id => {
+                            cancelled = true;
+                        }
+                        _ => {
+                            check_store_context(response_context, store_context.id)?;
+                            break dimse::check_store_response(&command, store_message_id)?;
+                        }
                     }
                 }
-            }
-            Pdu::ReleaseRequest => {
-                let _ = write_pdu(stream, &Pdu::ReleaseResponse);
-                return Err(Error::Dimse(
-                    "the peer released the association during a request".to_owned(),
-                ));
-            }
-            Pdu::Abort { source, reason } => {
-                return Err(Error::Dimse(format!(
-                    "the peer aborted (source {source}, reason {reason})"
-                )))
-            }
-            other => {
-                return Err(Error::Pdu(format!(
-                    "unexpected PDU during C-GET: {other:?}"
-                )))
+                Pdu::ReleaseRequest => {
+                    let _ = write_pdu(stream, &Pdu::ReleaseResponse);
+                    return Err(Error::Dimse(
+                        "the peer released the association during a request".to_owned(),
+                    ));
+                }
+                Pdu::Abort { source, reason } => {
+                    return Err(Error::Dimse(format!(
+                        "the peer aborted (source {source}, reason {reason})"
+                    )))
+                }
+                other => {
+                    return Err(Error::Pdu(format!(
+                        "unexpected PDU during C-GET: {other:?}"
+                    )))
+                }
             }
         };
         match dimse::store_outcome(status) {
@@ -1522,6 +1524,11 @@ fn handle_get(
             dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
             dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
         }
+    }
+
+    if cancelled {
+        result.status = dimse::STATUS_CANCEL;
+        return Ok(result);
     }
 
     result.status = if result.failed > 0 {

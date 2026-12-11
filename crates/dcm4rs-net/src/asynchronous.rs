@@ -1601,8 +1601,9 @@ async fn handle_get(
         failed: 0,
         warning: 0,
     };
+    let mut cancelled = false;
     for instance in instances {
-        if poll_cancel(stream, message_id, timeout).await? {
+        if cancelled || poll_cancel(stream, message_id, timeout).await? {
             result.status = dimse::STATUS_CANCEL;
             return Ok(result);
         }
@@ -1650,42 +1651,44 @@ async fn handle_get(
         )
         .await?;
 
-        let status = match read_pdu(stream, timeout).await? {
-            Pdu::PData(pdvs) => {
-                let (command, response_context) = read_command_pdvs(stream, pdvs, timeout).await?;
-                match dimse::parse_command(&command)? {
-                    Command::Cancel {
-                        message_id: cancelled,
-                    } if cancelled == message_id => {
-                        result.status = dimse::STATUS_CANCEL;
-                        return Ok(result);
-                    }
-                    _ => {
-                        if response_context != store_context.id {
-                            return Err(Error::Dimse(format!(
-                                "C-STORE-RSP on context {response_context}, expected {}",
-                                store_context.id
-                            )));
+        let status = loop {
+            match read_pdu(stream, timeout).await? {
+                Pdu::PData(pdvs) => {
+                    let (command, response_context) =
+                        read_command_pdvs(stream, pdvs, timeout).await?;
+                    match dimse::parse_command(&command)? {
+                        Command::Cancel {
+                            message_id: cancelled_id,
+                        } if cancelled_id == message_id => {
+                            cancelled = true;
                         }
-                        dimse::check_store_response(&command, store_message_id)?
+                        _ => {
+                            if response_context != store_context.id {
+                                return Err(Error::Dimse(format!(
+                                    "C-STORE-RSP on context {response_context}, expected {}",
+                                    store_context.id
+                                )));
+                            }
+                            break dimse::check_store_response(&command, store_message_id)?;
+                        }
                     }
                 }
-            }
-            Pdu::ReleaseRequest => {
-                let _ = write_pdu(stream, &Pdu::ReleaseResponse, timeout).await;
-                return Err(Error::Dimse(
-                    "the peer released the association during a request".to_owned(),
-                ));
-            }
-            Pdu::Abort { source, reason } => {
-                return Err(Error::Dimse(format!(
-                    "the peer aborted (source {source}, reason {reason})"
-                )))
-            }
-            other => {
-                return Err(Error::Pdu(format!(
-                    "unexpected PDU during C-GET: {other:?}"
-                )))
+                Pdu::ReleaseRequest => {
+                    let _ = write_pdu(stream, &Pdu::ReleaseResponse, timeout).await;
+                    return Err(Error::Dimse(
+                        "the peer released the association during a request".to_owned(),
+                    ));
+                }
+                Pdu::Abort { source, reason } => {
+                    return Err(Error::Dimse(format!(
+                        "the peer aborted (source {source}, reason {reason})"
+                    )))
+                }
+                other => {
+                    return Err(Error::Pdu(format!(
+                        "unexpected PDU during C-GET: {other:?}"
+                    )))
+                }
             }
         };
         match dimse::store_outcome(status) {
@@ -1693,6 +1696,11 @@ async fn handle_get(
             dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
             dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
         }
+    }
+
+    if cancelled {
+        result.status = dimse::STATUS_CANCEL;
+        return Ok(result);
     }
 
     result.status = if result.failed > 0 {
