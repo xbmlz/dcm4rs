@@ -24,6 +24,7 @@ pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
 pub(crate) const C_ECHO_RESPONSE: u16 = 0x8030;
 pub(crate) const STATUS_SUCCESS: u16 = 0x0000;
 pub(crate) const STATUS_PENDING: u16 = 0xFF00;
+pub(crate) const STATUS_PENDING_WARNING: u16 = 0xFF01;
 pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
 pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
@@ -232,6 +233,11 @@ pub(crate) fn parse_response(command: &[u8]) -> Result<Response> {
     })
 }
 
+/// Whether a C-FIND response status means more responses will follow.
+pub(crate) fn is_pending(status: u16) -> bool {
+    matches!(status, STATUS_PENDING | STATUS_PENDING_WARNING)
+}
+
 /// Parse a command set into the service it requests.
 pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
     let set = decode(command)?;
@@ -317,6 +323,14 @@ mod tests {
             check_store_response(&response, 8),
             Err(Error::Dimse(_))
         ));
+    }
+
+    #[test]
+    fn pending_statuses_are_recognized() {
+        assert!(is_pending(STATUS_PENDING));
+        assert!(is_pending(STATUS_PENDING_WARNING));
+        assert!(!is_pending(STATUS_SUCCESS));
+        assert!(!is_pending(STATUS_CANNOT_UNDERSTAND));
     }
 
     #[test]

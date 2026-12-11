@@ -60,7 +60,7 @@ async fn write_pdu(
     Ok(())
 }
 
-/// A Tokio DIMSE requestor for Verification and C-STORE.
+/// A Tokio DIMSE requestor for Verification, C-STORE and C-FIND.
 #[derive(Debug)]
 pub struct AsyncScu {
     stream: TcpStream,
@@ -192,7 +192,7 @@ impl AsyncScu {
                 let dataset = DataSet::read(&data, transfer_syntax)?;
                 on_response(&dataset)?;
             }
-            if response.status != dimse::STATUS_PENDING {
+            if !dimse::is_pending(response.status) {
                 return Ok(response.status);
             }
         }
@@ -680,7 +680,7 @@ async fn send_command(
 mod tests {
     use std::time::Duration;
 
-    use dcm4rs::DataSet;
+    use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
     use super::*;
     use crate::pdu::{Associate, PresentationContext};
@@ -1041,6 +1041,95 @@ mod tests {
             Err(Error::Dimse(message)) => assert!(message.contains("unknown transfer syntax")),
             other => panic!("unexpected result: {other:?}"),
         }
+        server.await.expect("server task");
+    }
+
+    const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
+    const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);
+
+    #[tokio::test]
+    async fn a_find_continues_after_a_pending_warning() {
+        let (listener, addr) = listener().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let _ = read_pdu(&mut stream, timeout()).await;
+            write_pdu(
+                &mut stream,
+                &acceptance(vec![accepted_context()]),
+                timeout(),
+            )
+            .await
+            .expect("accept");
+            let command = command_bytes(read_pdu(&mut stream, timeout()).await.expect("command"));
+            let set = dimse::decode(&command).expect("decode command");
+            let message_id = set.u16(dimse::MESSAGE_ID).expect("message id");
+            let _ = read_pdu(&mut stream, timeout()).await.expect("query");
+
+            let mut dataset = DataSet::new();
+            let _ = dataset.set(PATIENT_NAME, Vr::Pn, Value::from_str("FOUND^PATIENT"));
+            let data = dataset
+                .write(TransferSyntax::ExplicitVrLittleEndian)
+                .expect("find result");
+
+            let pending =
+                dimse::find_response(FIND, message_id, dimse::STATUS_PENDING_WARNING, true)
+                    .expect("pending response");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: pending,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("pending command");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: false,
+                    last: true,
+                    data,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("pending data");
+
+            let final_response =
+                dimse::find_response(FIND, message_id, dimse::STATUS_SUCCESS, false)
+                    .expect("final response");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: final_response,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("final command");
+        });
+
+        let proposals = [ContextProposal::new(1, FIND, &["1.2.840.10008.1.2.1"])];
+        let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals)
+            .await
+            .expect("associate");
+        let mut names = Vec::new();
+        let status = scu
+            .find(FIND, &DataSet::new(), |response| {
+                names.push(response.string(PATIENT_NAME)?.to_string());
+                Ok(())
+            })
+            .await
+            .expect("find");
+        assert_eq!(status, dimse::STATUS_SUCCESS);
+        assert_eq!(names, vec!["FOUND^PATIENT"]);
         server.await.expect("server task");
     }
 }

@@ -13,7 +13,7 @@ use crate::protocol::{
     StoreRequest, StoreResponse,
 };
 
-/// A DIMSE requestor for Verification and C-STORE.
+/// A DIMSE requestor for Verification, C-STORE and C-FIND.
 ///
 /// [`Scu::connect`] proposes the Verification context; [`Scu::connect_with_contexts`] proposes
 /// arbitrary presentation contexts, such as a Storage SOP Class next to Verification.
@@ -144,7 +144,7 @@ impl Scu {
                 let dataset = DataSet::read(&data, transfer_syntax)?;
                 on_response(&dataset)?;
             }
-            if response.status != dimse::STATUS_PENDING {
+            if !dimse::is_pending(response.status) {
                 return Ok(response.status);
             }
         }
@@ -582,7 +582,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
-    use dcm4rs::DataSet;
+    use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
     use super::*;
     use crate::pdu::{Associate, PresentationContext};
@@ -801,6 +801,79 @@ mod tests {
             transfer_syntaxes: vec![transfer_syntax.to_owned()],
             result: CONTEXT_ACCEPTED,
         }
+    }
+
+    const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
+    const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);
+
+    #[test]
+    fn a_find_continues_after_a_pending_warning() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = read_pdu(stream).expect("association request");
+            write_pdu(stream, &acceptance(vec![accepted_context()])).expect("accept");
+            let command = command_bytes(read_pdu(stream).expect("command"));
+            let set = dimse::decode(&command).expect("decode command");
+            let message_id = set.u16(dimse::MESSAGE_ID).expect("message id");
+            let _ = read_pdu(stream).expect("query");
+
+            let mut dataset = DataSet::new();
+            let _ = dataset.set(PATIENT_NAME, Vr::Pn, Value::from_str("FOUND^PATIENT"));
+            let data = dataset
+                .write(TransferSyntax::ExplicitVrLittleEndian)
+                .expect("find result");
+
+            let pending =
+                dimse::find_response(FIND, message_id, dimse::STATUS_PENDING_WARNING, true)
+                    .expect("pending response");
+            write_pdu(
+                stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: pending,
+                }]),
+            )
+            .expect("pending command");
+            write_pdu(
+                stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: false,
+                    last: true,
+                    data,
+                }]),
+            )
+            .expect("pending data");
+
+            let final_response =
+                dimse::find_response(FIND, message_id, dimse::STATUS_SUCCESS, false)
+                    .expect("final response");
+            write_pdu(
+                stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: final_response,
+                }]),
+            )
+            .expect("final command");
+        });
+
+        let proposals = [ContextProposal::new(1, FIND, &["1.2.840.10008.1.2.1"])];
+        let mut scu =
+            Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+        let mut names = Vec::new();
+        let status = scu
+            .find(FIND, &DataSet::new(), |response| {
+                names.push(response.string(PATIENT_NAME)?.to_string());
+                Ok(())
+            })
+            .expect("find");
+        assert_eq!(status, dimse::STATUS_SUCCESS);
+        assert_eq!(names, vec!["FOUND^PATIENT"]);
+        handle.join().expect("server thread");
     }
 
     #[test]
