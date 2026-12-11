@@ -680,7 +680,12 @@ fn serve_connection(
             reason,
         });
     }
-    serve_commands(stream, config, &accepted, handler)
+    // The AC has already been written, so narrowing `max_pdu_length` now only limits how large a
+    // PDU this provider sends: it must not exceed what the requestor said it can receive.
+    let mut config = config.clone();
+    config.max_pdu_length =
+        protocol::sending_pdu_length(request.max_pdu_length, config.max_pdu_length) as u32;
+    serve_commands(stream, &config, &accepted, handler)
 }
 
 fn serve_commands(
