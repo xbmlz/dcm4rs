@@ -51,8 +51,10 @@ pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
 pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
 pub(crate) const STATUS_WARNING: u16 = 0xB000;
 pub(crate) const STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS: u16 = 0xA702;
+// (0000,0800) Command Data Set Type, PS3.7 Table E.1-1: 0x0101 means no data set follows,
+// 0x0102 means a data set follows.
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
-pub(crate) const DATA_SET_PRESENT: u16 = 0x0000;
+pub(crate) const DATA_SET_PRESENT: u16 = 0x0102;
 pub(crate) const PRIORITY_MEDIUM: u16 = 0x0000;
 
 /// Storage Commitment Push Model Action Type ID: request storage commitment (PS3.4 K.2.2.1).
@@ -500,9 +502,9 @@ pub(crate) fn n_action_request(
     message_id: u16,
 ) -> Result<Vec<u8>> {
     let mut set = DataSet::new();
-    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(REQUESTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
     let _ = set.set(
-        AFFECTED_SOP_INSTANCE_UID,
+        REQUESTED_SOP_INSTANCE_UID,
         Vr::Ui,
         Value::from_str(sop_instance),
     );
@@ -827,8 +829,8 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
         }),
         N_ACTION_REQUEST => Ok(Command::NAction {
             message_id: set.u16(MESSAGE_ID)?,
-            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
-            sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
             action_type: set.u16(ACTION_TYPE_ID)?,
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
@@ -1048,6 +1050,33 @@ mod tests {
             check_n_event_report_response(&response, 7),
             Err(Error::Dimse(_))
         ));
+    }
+
+    #[test]
+    fn command_data_set_type_uses_the_standard_values() {
+        assert_eq!(NO_DATA_SET, 0x0101);
+        assert_eq!(DATA_SET_PRESENT, 0x0102);
+    }
+
+    #[test]
+    fn an_n_action_request_carries_the_requested_uids() {
+        let command = n_action_request("1.2.3", "2.25.1", 1, 7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NAction {
+                message_id,
+                sop_class,
+                sop_instance,
+                action_type,
+                has_data,
+            } => {
+                assert_eq!(message_id, 7);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "2.25.1");
+                assert_eq!(action_type, 1);
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
