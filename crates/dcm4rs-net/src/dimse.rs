@@ -9,6 +9,7 @@ use crate::error::{Error, Result};
 pub(crate) const VERIFICATION_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1";
 
 pub(crate) const AFFECTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0002);
+pub(crate) const REQUESTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0003);
 pub(crate) const COMMAND_FIELD: Tag = Tag::new(0x0000, 0x0100);
 pub(crate) const MESSAGE_ID: Tag = Tag::new(0x0000, 0x0110);
 pub(crate) const MESSAGE_ID_BEING_RESPONDED_TO: Tag = Tag::new(0x0000, 0x0120);
@@ -19,6 +20,7 @@ pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
 pub(crate) const EVENT_TYPE_ID: Tag = Tag::new(0x0000, 0x1002);
 pub(crate) const ACTION_TYPE_ID: Tag = Tag::new(0x0000, 0x1008);
 pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
+pub(crate) const REQUESTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1001);
 pub(crate) const NUMBER_OF_REMAINING_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1020);
 pub(crate) const NUMBER_OF_COMPLETED_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1021);
 pub(crate) const NUMBER_OF_FAILED_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1022);
@@ -32,8 +34,12 @@ pub(crate) const C_MOVE_REQUEST: u16 = 0x0021;
 pub(crate) const C_MOVE_RESPONSE: u16 = 0x8021;
 pub(crate) const N_EVENT_REPORT_REQUEST: u16 = 0x0100;
 pub(crate) const N_EVENT_REPORT_RESPONSE: u16 = 0x8100;
+pub(crate) const N_SET_REQUEST: u16 = 0x0120;
+pub(crate) const N_SET_RESPONSE: u16 = 0x8120;
 pub(crate) const N_ACTION_REQUEST: u16 = 0x0130;
 pub(crate) const N_ACTION_RESPONSE: u16 = 0x8130;
+pub(crate) const N_CREATE_REQUEST: u16 = 0x0140;
+pub(crate) const N_CREATE_RESPONSE: u16 = 0x8140;
 pub(crate) const C_FIND_REQUEST: u16 = 0x0020;
 pub(crate) const C_FIND_RESPONSE: u16 = 0x8020;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
@@ -96,6 +102,18 @@ pub(crate) enum Command {
         sop_class: String,
         sop_instance: String,
         event_type: u16,
+        has_data: bool,
+    },
+    NCreate {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
+        has_data: bool,
+    },
+    NSet {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
         has_data: bool,
     },
     Unsupported {
@@ -640,6 +658,134 @@ fn check_n_response(
     })
 }
 
+/// Build an N-CREATE-RQ command set. The attribute list follows the command.
+pub(crate) fn n_create_request(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_CREATE_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build an N-CREATE-RSP command set.
+pub(crate) fn n_create_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+    has_data: bool,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(
+        COMMAND_FIELD,
+        Vr::Us,
+        Value::from_u16s(&[N_CREATE_RESPONSE]),
+    );
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[if has_data {
+            DATA_SET_PRESENT
+        } else {
+            NO_DATA_SET
+        }]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-CREATE-RSP and return its status and whether a data set follows.
+pub(crate) fn check_n_create_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(command, message_id, N_CREATE_RESPONSE, "N-CREATE-RSP")
+}
+
+/// Build an N-SET-RQ command set. The modification list follows the command.
+pub(crate) fn n_set_request(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(REQUESTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        REQUESTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_SET_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build an N-SET-RSP command set.
+pub(crate) fn n_set_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+    has_data: bool,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_SET_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[if has_data {
+            DATA_SET_PRESENT
+        } else {
+            NO_DATA_SET
+        }]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-SET-RSP and return its status and whether a data set follows.
+pub(crate) fn check_n_set_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(command, message_id, N_SET_RESPONSE, "N-SET-RSP")
+}
+
 /// The command field of a command set, without parsing the rest.
 pub(crate) fn command_field(command: &[u8]) -> Result<u16> {
     Ok(decode(command)?.u16(COMMAND_FIELD)?)
@@ -691,6 +837,18 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
             event_type: set.u16(EVENT_TYPE_ID)?,
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        N_CREATE_REQUEST => Ok(Command::NCreate {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        N_SET_REQUEST => Ok(Command::NSet {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
         C_FIND_REQUEST => Ok(Command::Find {

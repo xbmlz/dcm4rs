@@ -8,11 +8,14 @@
   with `cargo install dcm4rs-cli`. The package was called `cli` and was not published.
 - `dcm4rs-net`, a new package implementing the DICOM upper layer: A-ASSOCIATE negotiation,
   P-DATA-TF, release and abort, the Verification service (C-ECHO), C-STORE, C-FIND, C-GET,
-  C-MOVE and the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT), as both requestor
-  and provider. C-STORE, C-FIND, the instances of C-GET and C-MOVE and the Storage Commitment
-  outcome are delivered to an `ScpHandler` implementation. The blocking API uses `std::net`; the
-  `tokio` feature adds `AsyncScu` and `AsyncScp` for sharing a runtime with a web framework. The
-  package is not published.
+  C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT) and MPPS (N-CREATE /
+  N-SET), as both requestor and provider. C-STORE, C-FIND, the instances of C-GET and C-MOVE
+  and the Storage Commitment outcome and N-service requests are delivered to an `ScpHandler`
+  implementation. Encapsulated transfer syntaxes (RLE, JPEG Baseline, JPEG-LS, JPEG 2000 and
+  JPEG XL Lossless) are negotiated like any other, and native Pixel Data is compressed to the
+  negotiated syntax when a data set goes out. The blocking API uses `std::net`; the `tokio`
+  feature adds `AsyncScu` and
+  `AsyncScp` for sharing a runtime with a web framework. The package is not published.
 - A-ASSOCIATE SCP/SCU Role Selection (`ContextProposal::new_with_roles`), so a provider can send
   the Storage Commitment N-EVENT-REPORT on the requestor's association.
 - Criterion benchmarks for reading, writing and iterating frames:

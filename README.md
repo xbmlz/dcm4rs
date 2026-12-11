@@ -227,8 +227,12 @@ See [data/README.md](data/README.md) for the source files.
 ## Networking
 
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
-C-STORE, C-FIND, C-GET, C-MOVE and the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT),
-as both requestor and provider. Two transports share the same protocol code:
+C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT) and
+the Modality Performed Procedure Step SOP Class (N-CREATE / N-SET), as both requestor and provider.
+Associations can also negotiate the encapsulated transfer syntaxes this crate can produce — RLE
+Lossless, JPEG Baseline, JPEG-LS Lossless, JPEG 2000 Lossless and JPEG XL Lossless — and a data
+set with native Pixel Data is compressed to the negotiated syntax on the way out. Two transports
+share the same protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.
@@ -292,8 +296,11 @@ reports the instances it could not commit; the provider answers N-ACTION and the
 N-EVENT-REPORT on the same association, and `Scu::storage_commitment` returns the committed and
 failed instances. The association that proposes the Storage Commitment context must ask for both
 roles (`ContextProposal::new_with_roles(id, STORAGE_COMMITMENT_PUSH_MODEL, &[...], true, true)`),
-and the provider grants the requestor SCP role from `ScpHandler::supports_scu_role`. The package
-stays `publish = false`.
+and the provider grants the requestor SCP role from `ScpHandler::supports_scu_role`. MPPS goes
+through `ScpHandler::n_create` and `ScpHandler::n_set`: `Scu::n_create` sends the N-CREATE and
+returns the status and the attribute list the provider may return, and `Scu::n_set` sends the
+modifications, e.g. the performed procedure step end and `COMPLETED` status. The package stays
+`publish = false`.
 
 ## Contributing
 
@@ -346,7 +353,7 @@ JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit a
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
-C-FIND, C-GET, C-MOVE and the Storage Commitment Push Model, as both requestor and provider.
+C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model and MPPS, as both requestor and provider.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

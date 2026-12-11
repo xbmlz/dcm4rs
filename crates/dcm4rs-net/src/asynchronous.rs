@@ -15,8 +15,9 @@ use crate::error::{Error, Result};
 use crate::pdu::{decode_pdu, encode_pdu, parse_header, Pdu, Pdv};
 use crate::protocol::{
     self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
-    MoveResult, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem, StorageCommitmentRequest,
-    StorageCommitmentResult, StoreRequest, StoreResponse,
+    MoveResult, NCreateRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig,
+    StorageCommitmentItem, StorageCommitmentRequest, StorageCommitmentResult, StoreRequest,
+    StoreResponse,
 };
 
 fn timed_out(what: &str) -> Error {
@@ -149,7 +150,7 @@ impl AsyncScu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let data = dataset.write(transfer_syntax)?;
+        let data = protocol::encode_dataset(dataset, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::store_request(sop_class, sop_instance, message_id)?;
@@ -182,7 +183,7 @@ impl AsyncScu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::find_request(sop_class, message_id)?;
@@ -232,7 +233,7 @@ impl AsyncScu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::get_request(sop_class, message_id)?;
@@ -335,7 +336,7 @@ impl AsyncScu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::move_request(sop_class, destination, message_id)?;
@@ -380,7 +381,7 @@ impl AsyncScu {
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
         let transaction_uid = generate_uid()?.as_str().to_owned();
         let dataset = protocol::storage_commitment_request_dataset(&transaction_uid, instances);
-        let dataset_bytes = dataset.write(transfer_syntax)?;
+        let dataset_bytes = protocol::encode_dataset(&dataset, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::n_action_request(
@@ -432,6 +433,70 @@ impl AsyncScu {
                 "unexpected command during Storage Commitment: {other:?}"
             ))),
         }
+    }
+
+    /// Send N-CREATE-RQ and wait for the N-CREATE-RSP.
+    pub async fn n_create(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        dataset: &DataSet,
+    ) -> Result<NResponse> {
+        let (context_id, transfer_syntax) = self.service_context(sop_class)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
+        let message_id = self.next_message_id();
+        let command = dimse::n_create_request(sop_class, sop_instance, message_id)?;
+        self.send_command(context_id, &command).await?;
+        self.send_data(context_id, &dataset_bytes).await?;
+        let command = self.read_command(context_id).await?;
+        let response = dimse::check_n_create_response(&command, message_id)?;
+        let dataset = if response.has_data {
+            let data = self.read_data(context_id).await?;
+            Some(DataSet::read(&data, transfer_syntax)?)
+        } else {
+            None
+        };
+        Ok(NResponse {
+            status: response.status,
+            dataset,
+        })
+    }
+
+    /// Send N-SET-RQ and wait for the N-SET-RSP.
+    pub async fn n_set(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        dataset: &DataSet,
+    ) -> Result<NResponse> {
+        let (context_id, transfer_syntax) = self.service_context(sop_class)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
+        let message_id = self.next_message_id();
+        let command = dimse::n_set_request(sop_class, sop_instance, message_id)?;
+        self.send_command(context_id, &command).await?;
+        self.send_data(context_id, &dataset_bytes).await?;
+        let command = self.read_command(context_id).await?;
+        let response = dimse::check_n_set_response(&command, message_id)?;
+        let dataset = if response.has_data {
+            let data = self.read_data(context_id).await?;
+            Some(DataSet::read(&data, transfer_syntax)?)
+        } else {
+            None
+        };
+        Ok(NResponse {
+            status: response.status,
+            dataset,
+        })
+    }
+
+    fn service_context(&self, sop_class: &str) -> Result<(u8, dcm4rs::TransferSyntax)> {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        Ok((context.id, transfer_syntax))
     }
 
     /// Send A-RELEASE-RQ and wait for A-RELEASE-RP.
@@ -942,6 +1007,52 @@ async fn serve_commands(
                         )
                         .await?;
                     }
+                    Command::NCreate {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        has_data,
+                    } => {
+                        handle_n_service(
+                            &mut stream,
+                            &config,
+                            handler,
+                            accepted,
+                            NServiceAction {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                sop_instance: &sop_instance,
+                                has_data,
+                            },
+                            true,
+                            config.timeout,
+                        )
+                        .await?;
+                    }
+                    Command::NSet {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        has_data,
+                    } => {
+                        handle_n_service(
+                            &mut stream,
+                            &config,
+                            handler,
+                            accepted,
+                            NServiceAction {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                sop_instance: &sop_instance,
+                                has_data,
+                            },
+                            false,
+                            config.timeout,
+                        )
+                        .await?;
+                    }
                     Command::Unsupported { field } => {
                         return Err(Error::Dimse(format!(
                             "unsupported command field 0x{field:04X}"
@@ -1065,7 +1176,7 @@ async fn handle_find(
         Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
     };
     for response in responses {
-        let encoded = match response.write(transfer_syntax) {
+        let encoded = match protocol::encode_dataset(&response, transfer_syntax) {
             Ok(encoded) => encoded,
             Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
         };
@@ -1174,7 +1285,7 @@ async fn handle_get(
                 continue;
             }
         };
-        let data = match instance.data.write(store_syntax) {
+        let data = match protocol::encode_dataset(&instance.data, store_syntax) {
             Ok(data) => data,
             Err(_) => {
                 result.failed = result.failed.saturating_add(1);
@@ -1292,7 +1403,7 @@ async fn handle_move(
         proposals.push(ContextProposal::new(
             context_id,
             instance.sop_class.clone(),
-            &protocol::SUPPORTED_TRANSFER_SYNTAXES,
+            protocol::SUPPORTED_TRANSFER_SYNTAXES,
         ));
     }
 
@@ -1508,6 +1619,117 @@ async fn read_n_event_report_response(
         other => Err(Error::Pdu(format!(
             "unexpected PDU while reading an N-EVENT-REPORT response: {other:?}"
         ))),
+    }
+}
+
+struct NServiceAction<'a> {
+    context_id: u8,
+    message_id: u16,
+    sop_class: &'a str,
+    sop_instance: &'a str,
+    has_data: bool,
+}
+
+async fn handle_n_service(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    action: NServiceAction<'_>,
+    create: bool,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    let NServiceAction {
+        context_id,
+        message_id,
+        sop_class,
+        sop_instance,
+        has_data,
+    } = action;
+    let data = if has_data {
+        read_data(stream, timeout).await?
+    } else {
+        Vec::new()
+    };
+    let (status, response) = match n_service_result(
+        handler,
+        accepted,
+        context_id,
+        sop_class,
+        sop_instance,
+        &data,
+        create,
+    ) {
+        Ok((status, dataset)) => (status, dataset),
+        Err(status) => (status, None),
+    };
+    let context = accepted.iter().find(|context| context.id == context_id);
+    let transfer_syntax =
+        context.and_then(|context| protocol::parse_transfer_syntax(&context.transfer_syntax).ok());
+    let response_bytes = match (&response, transfer_syntax) {
+        (Some(dataset), Some(syntax)) => Some(protocol::encode_dataset(dataset, syntax)?),
+        _ => None,
+    };
+    let command = if create {
+        dimse::n_create_response(
+            sop_class,
+            sop_instance,
+            message_id,
+            status,
+            response_bytes.is_some(),
+        )?
+    } else {
+        dimse::n_set_response(
+            sop_class,
+            sop_instance,
+            message_id,
+            status,
+            response_bytes.is_some(),
+        )?
+    };
+    send_command(stream, context_id, &command, config.max_pdu_length, timeout).await?;
+    if let Some(bytes) = response_bytes {
+        send_data(stream, context_id, &bytes, config.max_pdu_length, timeout).await?;
+    }
+    Ok(())
+}
+
+fn n_service_result(
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    context_id: u8,
+    sop_class: &str,
+    sop_instance: &str,
+    data: &[u8],
+    create: bool,
+) -> std::result::Result<(u16, Option<DataSet>), u16> {
+    let context = accepted
+        .iter()
+        .find(|context| context.id == context_id)
+        .ok_or(dimse::STATUS_CANNOT_UNDERSTAND)?;
+    if context.abstract_syntax != sop_class {
+        return Err(dimse::STATUS_SOP_CLASS_NOT_SUPPORTED);
+    }
+    let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)
+        .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let dataset =
+        DataSet::read(data, transfer_syntax).map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
+    let response = if create {
+        handler.n_create(NCreateRequest {
+            sop_class,
+            sop_instance,
+            dataset: &dataset,
+        })
+    } else {
+        handler.n_set(NSetRequest {
+            sop_class,
+            sop_instance,
+            dataset: &dataset,
+        })
+    };
+    match response {
+        Ok(response) => Ok((response.status, response.dataset)),
+        Err(_) => Err(dimse::STATUS_CANNOT_UNDERSTAND),
     }
 }
 
@@ -2312,7 +2534,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_with_an_encapsulated_transfer_syntax_is_reported() {
+    async fn a_store_with_an_encapsulated_transfer_syntax_is_sent() {
         let encapsulated = "1.2.840.10008.1.2.4.50";
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
@@ -2325,16 +2547,47 @@ mod tests {
             )
             .await
             .expect("accept");
+            let command = match read_pdu(&mut stream, timeout()).await {
+                Ok(Pdu::PData(pdvs)) => pdvs.into_iter().next().expect("command").data,
+                other => panic!("unexpected PDU: {other:?}"),
+            };
+            let message_id = match dimse::parse_command(&command).expect("command") {
+                Command::Store { message_id, .. } => message_id,
+                other => panic!("unexpected command: {other:?}"),
+            };
+            let _ = read_pdu(&mut stream, timeout()).await;
+            let response = dimse::store_response(CT, "1.2.3", message_id, dimse::STATUS_SUCCESS)
+                .expect("response");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 3,
+                    command: true,
+                    last: true,
+                    data: response,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("response");
         });
         let proposals = [ContextProposal::new(3, CT, &[encapsulated])];
         let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals)
             .await
             .expect("associate");
-        match scu.store(CT, "1.2.3", &DataSet::new()).await {
-            Err(Error::Dimse(message)) => assert!(message.contains("only uncompressed")),
-            other => panic!("unexpected result: {other:?}"),
-        }
+        let response = scu
+            .store(CT, "1.2.3", &store_dataset())
+            .await
+            .expect("store");
+        assert!(response.is_success());
         server.await.expect("server task");
+    }
+
+    fn store_dataset() -> DataSet {
+        let mut dataset = DataSet::new();
+        dataset.set_string(Tag::new(0x0008, 0x0016), Vr::Ui, CT);
+        dataset.set_string(Tag::new(0x0008, 0x0018), Vr::Ui, "1.2.3");
+        dataset
     }
 
     #[tokio::test]
