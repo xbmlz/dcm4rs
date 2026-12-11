@@ -2114,6 +2114,109 @@ mod tests {
         CONTEXT_ACCEPTED, IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
     };
 
+    const TEST_TIMEOUT: Option<Duration> = Some(Duration::from_secs(5));
+
+    async fn peer_streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let (server, _) = listener.accept().await.expect("accept");
+        (server, client)
+    }
+
+    async fn write_command(stream: &mut TcpStream, command: &[u8]) {
+        let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
+        write_pdu(stream, &Pdu::PData(pdvs), TEST_TIMEOUT)
+            .await
+            .expect("write");
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_reads_a_matching_cancel() {
+        let (mut server, mut client) = peer_streams().await;
+        write_command(&mut client, &dimse::cancel_request(7).expect("request")).await;
+        assert!(poll_cancel(&mut server, 7, TEST_TIMEOUT)
+            .await
+            .expect("poll"));
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_ignores_a_cancel_for_another_message() {
+        let (mut server, mut client) = peer_streams().await;
+        write_command(&mut client, &dimse::cancel_request(8).expect("request")).await;
+        assert!(!poll_cancel(&mut server, 7, TEST_TIMEOUT)
+            .await
+            .expect("poll"));
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_reports_nothing_when_the_socket_is_quiet() {
+        let (mut server, _client) = peer_streams().await;
+        assert!(!poll_cancel(&mut server, 7, TEST_TIMEOUT)
+            .await
+            .expect("poll"));
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_rejects_another_command() {
+        let (mut server, mut client) = peer_streams().await;
+        write_command(&mut client, &dimse::echo_request(3).expect("request")).await;
+        assert!(poll_cancel(&mut server, 7, TEST_TIMEOUT).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_answers_a_release_request() {
+        let (mut server, mut client) = peer_streams().await;
+        write_pdu(&mut client, &Pdu::ReleaseRequest, TEST_TIMEOUT)
+            .await
+            .expect("write");
+        assert!(poll_cancel(&mut server, 7, TEST_TIMEOUT).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_rejects_an_abort() {
+        let (mut server, mut client) = peer_streams().await;
+        write_pdu(
+            &mut client,
+            &Pdu::Abort {
+                source: 1,
+                reason: 0,
+            },
+            TEST_TIMEOUT,
+        )
+        .await
+        .expect("write");
+        assert!(poll_cancel(&mut server, 7, TEST_TIMEOUT).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn poll_cancel_rejects_an_unexpected_pdu() {
+        let (mut server, mut client) = peer_streams().await;
+        write_pdu(&mut client, &Pdu::ReleaseResponse, TEST_TIMEOUT)
+            .await
+            .expect("write");
+        assert!(poll_cancel(&mut server, 7, TEST_TIMEOUT).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stray_cancel_is_ignored() {
+        let (server, mut client) = peer_streams().await;
+        let serve = tokio::spawn(async move {
+            let config = ScpConfig::default();
+            let handler = ();
+            serve_commands(server, config, &[], &handler).await
+        });
+        write_command(&mut client, &dimse::cancel_request(3).expect("request")).await;
+        write_pdu(&mut client, &Pdu::ReleaseRequest, TEST_TIMEOUT)
+            .await
+            .expect("write");
+        match read_pdu(&mut client, TEST_TIMEOUT).await.expect("response") {
+            Pdu::ReleaseResponse => {}
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+        serve.await.expect("task").expect("serve");
+    }
+
     struct CommitHandler {
         fail: bool,
     }

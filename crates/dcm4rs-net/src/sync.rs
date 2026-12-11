@@ -1915,6 +1915,90 @@ mod tests {
         CONTEXT_ACCEPTED, IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
     };
 
+    fn peer_streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let client = TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        (server, client)
+    }
+
+    fn write_command(stream: &mut TcpStream, command: &[u8]) {
+        let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
+        write_pdu(stream, &Pdu::PData(pdvs)).expect("write");
+    }
+
+    #[test]
+    fn poll_cancel_reads_a_matching_cancel() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::cancel_request(7).expect("request"));
+        assert!(poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_ignores_a_cancel_for_another_message() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::cancel_request(8).expect("request"));
+        assert!(!poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_reports_nothing_when_the_socket_is_quiet() {
+        let (mut server, _client) = peer_streams();
+        assert!(!poll_cancel(&mut server, 7).expect("poll"));
+    }
+
+    #[test]
+    fn poll_cancel_rejects_another_command() {
+        let (mut server, mut client) = peer_streams();
+        write_command(&mut client, &dimse::echo_request(3).expect("request"));
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_answers_a_release_request() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(&mut client, &Pdu::ReleaseRequest).expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_rejects_an_abort() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(
+            &mut client,
+            &Pdu::Abort {
+                source: 1,
+                reason: 0,
+            },
+        )
+        .expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn poll_cancel_rejects_an_unexpected_pdu() {
+        let (mut server, mut client) = peer_streams();
+        write_pdu(&mut client, &Pdu::ReleaseResponse).expect("write");
+        assert!(poll_cancel(&mut server, 7).is_err());
+    }
+
+    #[test]
+    fn a_stray_cancel_is_ignored() {
+        let (mut server, mut client) = peer_streams();
+        let thread = std::thread::spawn(move || {
+            let config = ScpConfig::default();
+            serve_commands(&mut server, &config, &[], &()).expect("serve");
+        });
+        write_command(&mut client, &dimse::cancel_request(3).expect("request"));
+        write_pdu(&mut client, &Pdu::ReleaseRequest).expect("write");
+        match read_pdu(&mut client).expect("response") {
+            Pdu::ReleaseResponse => {}
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+        thread.join().expect("server thread");
+    }
+
     struct CommitHandler {
         fail: bool,
     }
