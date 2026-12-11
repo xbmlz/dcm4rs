@@ -12,9 +12,9 @@ use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{read_pdu, write_pdu, Pdu, Pdv};
 use crate::protocol::{
-    self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
-    MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest,
-    NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem,
+    self, AcceptedContext, ContextProposal, Continue, FindRequest, GetRequest, GetResult,
+    MoveRequest, MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest,
+    NGetRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem,
     StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
 };
 
@@ -210,6 +210,25 @@ impl Scu {
     where
         F: FnMut(StoreRequest<'_>) -> Result<StoreResponse>,
     {
+        self.get_until(sop_class, query, |request| {
+            on_store(request).map(|response| (response, Continue::Yes))
+        })
+    }
+
+    /// Send C-GET-RQ and invoke `on_store` for each C-STORE-RQ.
+    ///
+    /// Returning [`Continue::Cancel`] sends a C-CANCEL-RQ (PS3.7 9.3.2.3) and answers the
+    /// sub-operations already in flight; the final status is then the provider's answer, which is
+    /// `0xFE00` (Cancel) when it honoured the cancel.
+    pub fn get_until<F>(
+        &mut self,
+        sop_class: &str,
+        query: &DataSet,
+        mut on_store: F,
+    ) -> Result<GetResult>
+    where
+        F: FnMut(StoreRequest<'_>) -> Result<(StoreResponse, Continue)>,
+    {
         let context = self
             .contexts
             .iter()
@@ -225,6 +244,8 @@ impl Scu {
         self.send_data(context_id, &query_bytes)?;
 
         let mut callback_error = None;
+        let mut cancel_requested = false;
+        let mut cancelled = false;
         loop {
             let (command, response_context) = self.read_any_command()?;
             let field = dimse::command_field(&command)?;
@@ -277,7 +298,13 @@ impl Scu {
                                 dimse::STATUS_CANNOT_UNDERSTAND
                             } else {
                                 match on_store(request) {
-                                    Ok(response) => response.status,
+                                    Ok((response, Continue::Yes)) => response.status,
+                                    Ok((response, decision)) => {
+                                        if decision == Continue::Cancel {
+                                            cancel_requested = true;
+                                        }
+                                        response.status
+                                    }
                                     Err(error) => {
                                         callback_error = Some(error);
                                         dimse::STATUS_CANNOT_UNDERSTAND
@@ -293,6 +320,11 @@ impl Scu {
                         status,
                     )?;
                     self.send_command(response_context, &response)?;
+                    if cancel_requested && !cancelled {
+                        let cancel = dimse::cancel_request(message_id)?;
+                        self.send_command(context_id, &cancel)?;
+                        cancelled = true;
+                    }
                 }
                 other => {
                     return Err(Error::Dimse(format!(
@@ -313,6 +345,24 @@ impl Scu {
         destination: &str,
         query: &DataSet,
     ) -> Result<MoveResult> {
+        self.move_until(sop_class, destination, query, |_| Continue::Yes)
+    }
+
+    /// Send C-MOVE-RQ and invoke `on_response` for each pending C-MOVE-RSP.
+    ///
+    /// Returning [`Continue::Cancel`] sends a C-CANCEL-RQ (PS3.7 9.3.2.3) and stops after the
+    /// responses in flight; the final status is then the provider's answer, `0xFE00` (Cancel) when
+    /// it honoured the cancel.
+    pub fn move_until<F>(
+        &mut self,
+        sop_class: &str,
+        destination: &str,
+        query: &DataSet,
+        mut on_response: F,
+    ) -> Result<MoveResult>
+    where
+        F: FnMut(&MoveResult) -> Continue,
+    {
         let context = self
             .contexts
             .iter()
@@ -327,16 +377,23 @@ impl Scu {
         self.send_command(context_id, &command)?;
         self.send_data(context_id, &query_bytes)?;
 
+        let mut cancelled = false;
         loop {
             let command = self.read_command(context_id)?;
             let response = dimse::check_move_response(&command, message_id)?;
+            let result = MoveResult {
+                status: response.status,
+                completed: response.completed,
+                failed: response.failed,
+                warning: response.warning,
+            };
             if !dimse::is_pending(response.status) {
-                return Ok(MoveResult {
-                    status: response.status,
-                    completed: response.completed,
-                    failed: response.failed,
-                    warning: response.warning,
-                });
+                return Ok(result);
+            }
+            if !cancelled && on_response(&result) == Continue::Cancel {
+                let cancel = dimse::cancel_request(message_id)?;
+                self.send_command(context_id, &cancel)?;
+                cancelled = true;
             }
         }
     }
@@ -953,6 +1010,7 @@ fn serve_commands(
                             accepted,
                             dimse::MoveInvocation {
                                 context_id,
+                                message_id,
                                 sop_class: &sop_class,
                                 destination: &destination,
                                 has_data,
@@ -1319,7 +1377,7 @@ fn handle_get(
 ) -> Result<GetResult> {
     let dimse::RequestInvocation {
         context_id,
-        message_id: _,
+        message_id,
         sop_class,
         has_data,
     } = invocation;
@@ -1391,7 +1449,12 @@ fn handle_get(
         failed: 0,
         warning: 0,
     };
+    let mut cancelled = false;
     for instance in instances {
+        if cancelled || poll_cancel(stream, message_id)? {
+            result.status = dimse::STATUS_CANCEL;
+            return Ok(result);
+        }
         let (store_context, store_syntax) = match accepted.iter().find_map(|context| {
             if context.abstract_syntax != instance.sop_class {
                 return None;
@@ -1422,12 +1485,50 @@ fn handle_get(
         send_command(stream, store_context.id, &command, config.max_pdu_length)?;
         send_data(stream, store_context.id, &data, config.max_pdu_length)?;
 
-        let status = read_store_response(stream, store_context.id, store_message_id)?;
+        let status = loop {
+            match read_pdu(stream)? {
+                Pdu::PData(pdvs) => {
+                    let (command, response_context) = read_command_pdvs(stream, pdvs)?;
+                    match dimse::parse_command(&command)? {
+                        Command::Cancel {
+                            message_id: cancelled_id,
+                        } if cancelled_id == message_id => {
+                            cancelled = true;
+                        }
+                        _ => {
+                            check_store_context(response_context, store_context.id)?;
+                            break dimse::check_store_response(&command, store_message_id)?;
+                        }
+                    }
+                }
+                Pdu::ReleaseRequest => {
+                    let _ = write_pdu(stream, &Pdu::ReleaseResponse);
+                    return Err(Error::Dimse(
+                        "the peer released the association during a request".to_owned(),
+                    ));
+                }
+                Pdu::Abort { source, reason } => {
+                    return Err(Error::Dimse(format!(
+                        "the peer aborted (source {source}, reason {reason})"
+                    )))
+                }
+                other => {
+                    return Err(Error::Pdu(format!(
+                        "unexpected PDU during C-GET: {other:?}"
+                    )))
+                }
+            }
+        };
         match dimse::store_outcome(status) {
             dimse::StoreOutcome::Success => result.completed = result.completed.saturating_add(1),
             dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
             dimse::StoreOutcome::Failure => result.failed = result.failed.saturating_add(1),
         }
+    }
+
+    if cancelled {
+        result.status = dimse::STATUS_CANCEL;
+        return Ok(result);
     }
 
     result.status = if result.failed > 0 {
@@ -1449,6 +1550,7 @@ fn handle_move(
 ) -> Result<MoveResult> {
     let dimse::MoveInvocation {
         context_id,
+        message_id,
         sop_class,
         destination,
         has_data,
@@ -1528,6 +1630,11 @@ fn handle_move(
     };
 
     for instance in &attempt.instances {
+        if poll_cancel(stream, message_id)? {
+            result.status = dimse::STATUS_CANCEL;
+            let _ = scu.release();
+            return Ok(result);
+        }
         let status = match scu.store(&instance.sop_class, &instance.sop_instance, &instance.data) {
             Ok(response) => response.status,
             Err(_) => {
@@ -1854,30 +1961,13 @@ fn n_service_result(
     }
 }
 
-fn read_store_response(stream: &mut TcpStream, context_id: u8, message_id: u16) -> Result<u16> {
-    match read_pdu(stream)? {
-        Pdu::PData(pdvs) => {
-            let (command, response_context) = read_command_pdvs(stream, pdvs)?;
-            if response_context != context_id {
-                return Err(Error::Dimse(format!(
-                    "C-STORE-RSP on context {response_context}, expected {context_id}"
-                )));
-            }
-            dimse::check_store_response(&command, message_id)
-        }
-        Pdu::ReleaseRequest => {
-            let _ = write_pdu(stream, &Pdu::ReleaseResponse);
-            Err(Error::Dimse(
-                "the peer released the association during a request".to_owned(),
-            ))
-        }
-        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
-            "the peer aborted (source {source}, reason {reason})"
-        ))),
-        other => Err(Error::Pdu(format!(
-            "unexpected PDU while reading a C-STORE response: {other:?}"
-        ))),
+fn check_store_context(response_context: u8, context_id: u8) -> Result<()> {
+    if response_context != context_id {
+        return Err(Error::Dimse(format!(
+            "C-STORE-RSP on context {response_context}, expected {context_id}"
+        )));
     }
+    Ok(())
 }
 
 fn take_message_id(next: &mut u16) -> u16 {
@@ -1935,6 +2025,122 @@ mod tests {
     fn write_command(stream: &mut TcpStream, command: &[u8]) {
         let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
         write_pdu(stream, &Pdu::PData(pdvs)).expect("write");
+    }
+
+    const GET_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.2.2.3";
+    const CT_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.2";
+
+    struct GetScp;
+
+    impl ScpHandler for GetScp {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == GET_SOP_CLASS || abstract_syntax == CT_SOP_CLASS
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax) && transfer_syntax == "1.2.840.10008.1.2.1"
+        }
+
+        fn get(&self, request: GetRequest<'_>) -> Result<Vec<protocol::GetInstance>> {
+            let _ = request;
+            Ok(vec![protocol::GetInstance {
+                sop_class: CT_SOP_CLASS.to_owned(),
+                sop_instance: "2.25.1".to_owned(),
+                data: DataSet::new(),
+            }])
+        }
+    }
+
+    fn get_accepted() -> [AcceptedContext; 2] {
+        [
+            AcceptedContext {
+                id: 1,
+                abstract_syntax: GET_SOP_CLASS.to_owned(),
+                transfer_syntax: "1.2.840.10008.1.2.1".to_owned(),
+                scu_role: true,
+                scp_role: false,
+            },
+            AcceptedContext {
+                id: 3,
+                abstract_syntax: CT_SOP_CLASS.to_owned(),
+                transfer_syntax: "1.2.840.10008.1.2.1".to_owned(),
+                scu_role: true,
+                scp_role: false,
+            },
+        ]
+    }
+
+    fn run_get(server: TcpStream) -> Result<GetResult> {
+        let mut server = server;
+        let config = ScpConfig::default();
+        let accepted = get_accepted();
+        let handler = GetScp;
+        let mut next = 100;
+        handle_get(
+            &mut server,
+            &config,
+            &handler,
+            &accepted,
+            dimse::RequestInvocation {
+                context_id: 1,
+                message_id: 7,
+                sop_class: GET_SOP_CLASS,
+                has_data: false,
+            },
+            &mut next,
+        )
+    }
+
+    fn get_then(peer: impl FnOnce(&mut TcpStream)) -> Result<GetResult> {
+        let (server, mut client) = peer_streams();
+        let thread = std::thread::spawn(move || run_get(server));
+        let _ = read_pdu(&mut client).expect("store command");
+        let _ = read_pdu(&mut client).expect("store data");
+        peer(&mut client);
+        thread.join().expect("thread")
+    }
+
+    #[test]
+    fn a_c_get_release_during_a_sub_operation_is_reported() {
+        assert!(get_then(|client| {
+            write_pdu(client, &Pdu::ReleaseRequest).expect("release");
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_c_get_abort_during_a_sub_operation_is_reported() {
+        assert!(get_then(|client| {
+            write_pdu(
+                client,
+                &Pdu::Abort {
+                    source: 1,
+                    reason: 0,
+                },
+            )
+            .expect("abort");
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_c_get_unexpected_pdu_during_a_sub_operation_is_reported() {
+        assert!(get_then(|client| {
+            write_pdu(client, &Pdu::ReleaseResponse).expect("release response");
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_c_get_store_response_on_the_wrong_context_is_reported() {
+        assert!(get_then(|client| {
+            let response =
+                dimse::store_response(CT_SOP_CLASS, "2.25.1", 100, dimse::STATUS_SUCCESS)
+                    .expect("response");
+            let pdvs = protocol::command_pdvs(&response, MAX_PDU_LENGTH as usize, 5).expect("pdvs");
+            write_pdu(client, &Pdu::PData(pdvs)).expect("write");
+        })
+        .is_err());
     }
 
     #[test]

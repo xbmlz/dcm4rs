@@ -11,8 +11,9 @@
   C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT), MPPS (N-CREATE /
   N-SET), N-GET and N-DELETE, as both requestor and provider; an N-ACTION or N-EVENT-REPORT that
   is not Storage Commitment reaches the matching `ScpHandler` method. C-CANCEL is honoured
-  during a C-FIND: `Scu::find_until` sends one when its callback returns `false`, and the
-  provider ends the pending responses with status `0xFE00`. C-STORE, C-FIND, the
+  during a C-FIND, C-GET and C-MOVE: `Scu::find_until`, `Scu::get_until` and `Scu::move_until`
+  send one when their callback returns `false` or `Continue::Cancel`, and the provider ends the
+  pending responses and sub-operations with status `0xFE00`. C-STORE, C-FIND, the
   instances of C-GET and C-MOVE
   and the Storage Commitment outcome and N-service requests are delivered to an `ScpHandler`
   implementation. Encapsulated transfer syntaxes (RLE, JPEG Baseline, JPEG-LS, JPEG 2000 and
