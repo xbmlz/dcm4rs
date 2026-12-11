@@ -227,8 +227,8 @@ See [data/README.md](data/README.md) for the source files.
 ## Networking
 
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
-C-STORE, C-FIND and C-GET, as both requestor and provider. Two transports share the same protocol
-code:
+C-STORE, C-FIND, C-GET and C-MOVE, as both requestor and provider. Two transports share the same
+protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.
@@ -284,8 +284,10 @@ set over an accepted Storage presentation context. C-FIND queries go to `ScpHand
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
 returns the final status. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
 sub-operations over the association and `Scu::get` delivers each one to a store callback, then
-returns the status and sub-operation counts. C-MOVE is not implemented yet, and the package stays
-`publish = false` until the rest of the services land.
+returns the status and sub-operation counts. C-MOVE goes through `ScpHandler::move_to`, which
+returns the destination association details and the instances; the provider opens its own
+association to that destination, sends C-STORE sub-operations, and `Scu::move_to` returns the
+final status and counts. The package stays `publish = false`.
 
 ## Contributing
 
@@ -338,12 +340,7 @@ JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit a
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
-C-FIND and C-GET, as both requestor and provider.
-
-Not implemented yet:
-
-- C-MOVE in `dcm4rs-net`, which currently provides association negotiation, C-ECHO, C-STORE,
-  C-FIND and C-GET.
+C-FIND, C-GET and C-MOVE, as both requestor and provider.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 
