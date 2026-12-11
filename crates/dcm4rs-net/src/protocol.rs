@@ -1011,6 +1011,26 @@ mod tests {
     }
 
     #[test]
+    fn storage_commitment_report_parses_without_committed_instances() {
+        let failed = vec![StorageCommitmentFailure {
+            sop_class: "1.2.3".to_owned(),
+            sop_instance: "2.25.1".to_owned(),
+            reason: 0x0110,
+        }];
+        let dataset = storage_commitment_report_dataset("2.25.9", &[], &failed);
+        let result = parse_storage_commitment_report(&dataset, 2).expect("report");
+        assert!(result.committed.is_empty());
+        assert_eq!(result.failed, failed);
+    }
+
+    #[test]
+    fn storage_commitment_datasets_reject_missing_fields() {
+        let empty = DataSet::new();
+        assert!(parse_storage_commitment_request(&empty).is_err());
+        assert!(parse_storage_commitment_report(&empty, 1).is_err());
+    }
+
+    #[test]
     fn command_pdvs_marks_the_last_fragment() {
         let pdvs = command_pdvs(&[1, 2, 3, 4, 5], 20, CONTEXT_ID).expect("pdvs");
         assert_eq!(pdvs.len(), 1);

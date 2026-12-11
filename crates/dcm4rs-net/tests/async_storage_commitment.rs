@@ -79,6 +79,38 @@ async fn storage_commitment_round_trips_the_result() {
     task.await.expect("server").expect("serve");
 }
 
+struct NoScpRoleHandler;
+
+impl ScpHandler for NoScpRoleHandler {
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+        abstract_syntax == STORAGE_COMMITMENT_PUSH_MODEL
+    }
+
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+        self.supports_abstract(abstract_syntax) && transfer_syntax == EXPLICIT_LE
+    }
+}
+
+#[tokio::test]
+async fn storage_commitment_requires_the_scp_role() {
+    let handler: Arc<dyn ScpHandler> = Arc::new(NoScpRoleHandler);
+    let scp = AsyncScp::bind_with("127.0.0.1:0", ScpConfig::default(), handler)
+        .await
+        .expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let task = tokio::spawn(async move { scp.serve_one().await });
+    let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals())
+        .await
+        .expect("associate");
+
+    let instances = vec![item("1.2.3.4")];
+    let error = scu.storage_commitment(&instances).await.unwrap_err();
+    assert!(matches!(error, dcm4rs_net::Error::Dimse(message) if message.contains("SCP role")));
+
+    scu.release().await.expect("release");
+    task.await.expect("server").expect("serve");
+}
+
 #[tokio::test]
 async fn storage_commitment_reports_failed_instances() {
     let failed = vec![StorageCommitmentFailure {

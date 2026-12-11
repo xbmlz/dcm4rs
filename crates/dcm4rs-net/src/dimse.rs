@@ -872,6 +872,27 @@ mod tests {
     }
 
     #[test]
+    fn wrong_n_responses_are_rejected() {
+        let response =
+            n_event_report_response("1.2.3", "2.25.1", 8, STATUS_SUCCESS).expect("response");
+        assert!(matches!(
+            check_n_action_response(&response, 9),
+            Err(Error::Dimse(_))
+        ));
+
+        let response =
+            n_action_response("1.2.3", "2.25.1", 7, STATUS_SUCCESS, false).expect("response");
+        assert!(matches!(
+            check_n_action_response(&response, 9),
+            Err(Error::Dimse(_))
+        ));
+        assert!(matches!(
+            check_n_event_report_response(&response, 7),
+            Err(Error::Dimse(_))
+        ));
+    }
+
+    #[test]
     fn a_wrong_move_response_is_rejected() {
         let response = get_response("1.2.3", 9, STATUS_SUCCESS, 0, 0, 0).expect("get response");
         assert!(matches!(

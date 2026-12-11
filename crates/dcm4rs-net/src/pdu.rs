@@ -527,6 +527,14 @@ mod tests {
     }
 
     #[test]
+    fn a_short_role_selection_item_is_rejected() {
+        assert!(matches!(
+            parse_role_selection(&[0, 0]),
+            Err(Error::Pdu(message)) if message.contains("shorter than three")
+        ));
+    }
+
+    #[test]
     fn pdata_round_trips_each_pdv() {
         let pdus = Pdu::PData(vec![
             Pdv {

@@ -108,6 +108,29 @@ fn storage_commitment_reports_failed_instances() {
     thread.join().expect("server").expect("serve");
 }
 
+struct NoScpRoleHandler;
+
+impl ScpHandler for NoScpRoleHandler {
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+        abstract_syntax == STORAGE_COMMITMENT_PUSH_MODEL
+    }
+
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+        self.supports_abstract(abstract_syntax) && transfer_syntax == EXPLICIT_LE
+    }
+}
+
+#[test]
+fn storage_commitment_requires_the_scp_role() {
+    let handler: Arc<dyn ScpHandler> = Arc::new(NoScpRoleHandler);
+    let (mut scu, thread) = requestor(handler);
+    let instances = vec![item("1.2.3.4")];
+    let error = scu.storage_commitment(&instances).unwrap_err();
+    assert!(matches!(error, dcm4rs_net::Error::Dimse(message) if message.contains("SCP role")));
+    scu.release().expect("release");
+    thread.join().expect("server").expect("serve");
+}
+
 #[test]
 fn storage_commitment_reports_a_rejected_request() {
     let handler: Arc<dyn ScpHandler> = Arc::new(CommitmentHandler {

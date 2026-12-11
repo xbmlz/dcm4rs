@@ -1397,9 +1397,115 @@ mod tests {
     use super::*;
     use crate::pdu::{Associate, PresentationContext};
     use crate::protocol::{
-        APPLICATION_CONTEXT, CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED, CONTEXT_ACCEPTED,
-        IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
+        StorageCommitmentFailure, APPLICATION_CONTEXT, CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED,
+        CONTEXT_ACCEPTED, IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
     };
+
+    struct CommitHandler {
+        fail: bool,
+    }
+
+    impl ScpHandler for CommitHandler {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == protocol::STORAGE_COMMITMENT_PUSH_MODEL
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax) && transfer_syntax == "1.2.840.10008.1.2.1"
+        }
+
+        fn supports_scu_role(&self, abstract_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax)
+        }
+
+        fn storage_commitment(
+            &self,
+            request: StorageCommitmentRequest<'_>,
+        ) -> Result<Vec<StorageCommitmentFailure>> {
+            let _ = request;
+            if self.fail {
+                return Err(Error::Dimse("no storage".to_owned()));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    fn accepted(scp_role: bool, abstract_syntax: &str) -> AcceptedContext {
+        AcceptedContext {
+            id: 1,
+            abstract_syntax: abstract_syntax.to_owned(),
+            transfer_syntax: "1.2.840.10008.1.2.1".to_owned(),
+            scu_role: true,
+            scp_role,
+        }
+    }
+
+    #[test]
+    fn commit_instances_rejects_unusable_requests() {
+        let sop_class = protocol::STORAGE_COMMITMENT_PUSH_MODEL;
+        let handler = CommitHandler { fail: false };
+        let request = protocol::storage_commitment_request_dataset(
+            "2.25.1",
+            &[StorageCommitmentItem {
+                sop_class: "1.2.3".to_owned(),
+                sop_instance: "2.25.2".to_owned(),
+            }],
+        )
+        .write(TransferSyntax::ExplicitVrLittleEndian)
+        .expect("write");
+        let empty = DataSet::new()
+            .write(TransferSyntax::ExplicitVrLittleEndian)
+            .expect("write");
+
+        assert_eq!(
+            commit_instances(&handler, &[], 1, sop_class, &request).unwrap_err(),
+            dimse::STATUS_CANNOT_UNDERSTAND
+        );
+        assert_eq!(
+            commit_instances(&handler, &[accepted(true, "1.2.3")], 1, sop_class, &request)
+                .unwrap_err(),
+            dimse::STATUS_SOP_CLASS_NOT_SUPPORTED
+        );
+        assert_eq!(
+            commit_instances(
+                &handler,
+                &[accepted(false, sop_class)],
+                1,
+                sop_class,
+                &request
+            )
+            .unwrap_err(),
+            dimse::STATUS_CANNOT_UNDERSTAND
+        );
+        assert_eq!(
+            commit_instances(
+                &handler,
+                &[accepted(true, sop_class)],
+                1,
+                sop_class,
+                &[0xFF, 0xFF]
+            )
+            .unwrap_err(),
+            dimse::STATUS_CANNOT_UNDERSTAND
+        );
+        assert_eq!(
+            commit_instances(&handler, &[accepted(true, sop_class)], 1, sop_class, &empty)
+                .unwrap_err(),
+            dimse::STATUS_CANNOT_UNDERSTAND
+        );
+        let failing = CommitHandler { fail: true };
+        assert_eq!(
+            commit_instances(
+                &failing,
+                &[accepted(true, sop_class)],
+                1,
+                sop_class,
+                &request
+            )
+            .unwrap_err(),
+            dimse::STATUS_CANNOT_UNDERSTAND
+        );
+    }
 
     fn fake_server<F>(handler: F) -> (SocketAddr, std::thread::JoinHandle<()>)
     where
