@@ -1473,19 +1473,25 @@ const CANCEL_POLL_TIMEOUT: Duration = Duration::from_millis(2);
 
 /// Whether a C-CANCEL-RQ for `message_id` has arrived, without consuming an unrelated PDU.
 ///
-/// The read is given at most [`CANCEL_POLL_TIMEOUT`]; the ready-state of the socket is not
-/// trusted on its own because Tokio may still report it readable after the last read.
+/// The wait is bounded by [`CANCEL_POLL_TIMEOUT`], but only the peek is timed: once data is
+/// available the PDU is read under the session timeout, so a timer never cancels a half-read.
 async fn poll_cancel(
     stream: &mut TcpStream,
     message_id: u16,
     timeout: Option<Duration>,
 ) -> Result<bool> {
-    let pdu = match tokio::time::timeout(CANCEL_POLL_TIMEOUT, read_pdu(stream, timeout)).await {
+    let mut probe = [0u8; 1];
+    match tokio::time::timeout(CANCEL_POLL_TIMEOUT, stream.peek(&mut probe)).await {
         Err(_) => return Ok(false),
-        Ok(Ok(pdu)) => pdu,
-        Ok(Err(error)) => return Err(error),
-    };
-    match pdu {
+        Ok(Ok(0)) => {
+            return Err(Error::Dimse(
+                "the peer closed the association while sending responses".to_owned(),
+            ))
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(error.into()),
+    }
+    match read_pdu(stream, timeout).await? {
         Pdu::PData(pdvs) => {
             let (command, _) = read_command_pdvs(stream, pdvs, timeout).await?;
             match dimse::parse_command(&command)? {
