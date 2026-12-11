@@ -676,6 +676,18 @@ pub(crate) fn check_echo_response(command: &[u8], message_id: u16) -> Result<()>
     Ok(())
 }
 
+/// The largest PDU an SCP may send: what the requestor advertised it can receive in
+/// A-ASSOCIATE-RQ (PS3.8 9.3.2.3), limited by the provider's own configuration. A requestor
+/// maximum of zero means no maximum.
+pub(crate) fn sending_pdu_length(request_max: u32, own_max: u32) -> usize {
+    let limit = if request_max == 0 {
+        own_max
+    } else {
+        request_max.min(own_max)
+    };
+    limit as usize
+}
+
 /// Split a command set into PDVs that each fit one PDU.
 pub(crate) fn command_pdvs(
     command: &[u8],
@@ -980,6 +992,13 @@ mod tests {
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
         assert_eq!(max_pdu_length, 4096);
+    }
+
+    #[test]
+    fn the_sending_limit_follows_the_requestor_maximum() {
+        assert_eq!(sending_pdu_length(0, 16384), 16384);
+        assert_eq!(sending_pdu_length(4096, 16384), 4096);
+        assert_eq!(sending_pdu_length(65536, 16384), 16384);
     }
 
     struct StorageCommitmentScp;
