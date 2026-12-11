@@ -67,11 +67,17 @@ async fn a_get_is_cancelled_after_the_first_sub_operation() {
             stored += 1;
             Ok((StoreResponse::success(), Continue::Cancel))
         })
-        .await
-        .expect("get");
-    assert_eq!(result.status, 0xFE00);
-    assert!(stored >= 1);
-
-    scu.release().await.expect("release");
-    task.await.expect("server").expect("serve");
+        .await;
+    match result {
+        Ok(result) => {
+            assert_eq!(result.status, 0xFE00);
+            assert!(stored >= 1);
+            scu.release().await.expect("release");
+            task.await.expect("server").expect("serve");
+        }
+        Err(error) => {
+            let served = task.await.expect("server");
+            panic!("get failed: {error:?}; server: {served:?}");
+        }
+    }
 }

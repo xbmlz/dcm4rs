@@ -1650,8 +1650,44 @@ async fn handle_get(
         )
         .await?;
 
-        let status =
-            read_store_response(stream, store_context.id, store_message_id, timeout).await?;
+        let status = match read_pdu(stream, timeout).await? {
+            Pdu::PData(pdvs) => {
+                let (command, response_context) = read_command_pdvs(stream, pdvs, timeout).await?;
+                match dimse::parse_command(&command)? {
+                    Command::Cancel {
+                        message_id: cancelled,
+                    } if cancelled == message_id => {
+                        result.status = dimse::STATUS_CANCEL;
+                        return Ok(result);
+                    }
+                    _ => {
+                        if response_context != store_context.id {
+                            return Err(Error::Dimse(format!(
+                                "C-STORE-RSP on context {response_context}, expected {}",
+                                store_context.id
+                            )));
+                        }
+                        dimse::check_store_response(&command, store_message_id)?
+                    }
+                }
+            }
+            Pdu::ReleaseRequest => {
+                let _ = write_pdu(stream, &Pdu::ReleaseResponse, timeout).await;
+                return Err(Error::Dimse(
+                    "the peer released the association during a request".to_owned(),
+                ));
+            }
+            Pdu::Abort { source, reason } => {
+                return Err(Error::Dimse(format!(
+                    "the peer aborted (source {source}, reason {reason})"
+                )))
+            }
+            other => {
+                return Err(Error::Pdu(format!(
+                    "unexpected PDU during C-GET: {other:?}"
+                )))
+            }
+        };
         match dimse::store_outcome(status) {
             dimse::StoreOutcome::Success => result.completed = result.completed.saturating_add(1),
             dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
@@ -2120,37 +2156,6 @@ fn n_service_result(
     match response {
         Ok(response) => Ok((response.status, response.dataset)),
         Err(_) => Err(dimse::STATUS_CANNOT_UNDERSTAND),
-    }
-}
-
-async fn read_store_response(
-    stream: &mut TcpStream,
-    context_id: u8,
-    message_id: u16,
-    timeout: Option<Duration>,
-) -> Result<u16> {
-    match read_pdu(stream, timeout).await? {
-        Pdu::PData(pdvs) => {
-            let (command, response_context) = read_command_pdvs(stream, pdvs, timeout).await?;
-            if response_context != context_id {
-                return Err(Error::Dimse(format!(
-                    "C-STORE-RSP on context {response_context}, expected {context_id}"
-                )));
-            }
-            dimse::check_store_response(&command, message_id)
-        }
-        Pdu::ReleaseRequest => {
-            let _ = write_pdu(stream, &Pdu::ReleaseResponse, timeout).await;
-            Err(Error::Dimse(
-                "the peer released the association during a request".to_owned(),
-            ))
-        }
-        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
-            "the peer aborted (source {source}, reason {reason})"
-        ))),
-        other => Err(Error::Pdu(format!(
-            "unexpected PDU while reading a C-STORE response: {other:?}",
-        ))),
     }
 }
 

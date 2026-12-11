@@ -1484,7 +1484,39 @@ fn handle_get(
         send_command(stream, store_context.id, &command, config.max_pdu_length)?;
         send_data(stream, store_context.id, &data, config.max_pdu_length)?;
 
-        let status = read_store_response(stream, store_context.id, store_message_id)?;
+        let status = match read_pdu(stream)? {
+            Pdu::PData(pdvs) => {
+                let (command, response_context) = read_command_pdvs(stream, pdvs)?;
+                match dimse::parse_command(&command)? {
+                    Command::Cancel {
+                        message_id: cancelled,
+                    } if cancelled == message_id => {
+                        result.status = dimse::STATUS_CANCEL;
+                        return Ok(result);
+                    }
+                    _ => {
+                        check_store_context(response_context, store_context.id)?;
+                        dimse::check_store_response(&command, store_message_id)?
+                    }
+                }
+            }
+            Pdu::ReleaseRequest => {
+                let _ = write_pdu(stream, &Pdu::ReleaseResponse);
+                return Err(Error::Dimse(
+                    "the peer released the association during a request".to_owned(),
+                ));
+            }
+            Pdu::Abort { source, reason } => {
+                return Err(Error::Dimse(format!(
+                    "the peer aborted (source {source}, reason {reason})"
+                )))
+            }
+            other => {
+                return Err(Error::Pdu(format!(
+                    "unexpected PDU during C-GET: {other:?}"
+                )))
+            }
+        };
         match dimse::store_outcome(status) {
             dimse::StoreOutcome::Success => result.completed = result.completed.saturating_add(1),
             dimse::StoreOutcome::Warning => result.warning = result.warning.saturating_add(1),
@@ -1922,30 +1954,13 @@ fn n_service_result(
     }
 }
 
-fn read_store_response(stream: &mut TcpStream, context_id: u8, message_id: u16) -> Result<u16> {
-    match read_pdu(stream)? {
-        Pdu::PData(pdvs) => {
-            let (command, response_context) = read_command_pdvs(stream, pdvs)?;
-            if response_context != context_id {
-                return Err(Error::Dimse(format!(
-                    "C-STORE-RSP on context {response_context}, expected {context_id}"
-                )));
-            }
-            dimse::check_store_response(&command, message_id)
-        }
-        Pdu::ReleaseRequest => {
-            let _ = write_pdu(stream, &Pdu::ReleaseResponse);
-            Err(Error::Dimse(
-                "the peer released the association during a request".to_owned(),
-            ))
-        }
-        Pdu::Abort { source, reason } => Err(Error::Dimse(format!(
-            "the peer aborted (source {source}, reason {reason})"
-        ))),
-        other => Err(Error::Pdu(format!(
-            "unexpected PDU while reading a C-STORE response: {other:?}"
-        ))),
+fn check_store_context(response_context: u8, context_id: u8) -> Result<()> {
+    if response_context != context_id {
+        return Err(Error::Dimse(format!(
+            "C-STORE-RSP on context {response_context}, expected {context_id}"
+        )));
     }
+    Ok(())
 }
 
 fn take_message_id(next: &mut u16) -> u16 {
