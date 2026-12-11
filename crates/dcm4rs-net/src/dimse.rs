@@ -1,4 +1,5 @@
-//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND, C-GET and C-MOVE.
+//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND, C-GET, C-MOVE and the
+//! Storage Commitment N-ACTION / N-EVENT-REPORT pair.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -15,6 +16,8 @@ pub(crate) const MOVE_DESTINATION: Tag = Tag::new(0x0000, 0x0600);
 pub(crate) const PRIORITY: Tag = Tag::new(0x0000, 0x0700);
 pub(crate) const COMMAND_DATA_SET_TYPE: Tag = Tag::new(0x0000, 0x0800);
 pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
+pub(crate) const EVENT_TYPE_ID: Tag = Tag::new(0x0000, 0x1002);
+pub(crate) const ACTION_TYPE_ID: Tag = Tag::new(0x0000, 0x1008);
 pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
 pub(crate) const NUMBER_OF_REMAINING_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1020);
 pub(crate) const NUMBER_OF_COMPLETED_SUBOPERATIONS: Tag = Tag::new(0x0000, 0x1021);
@@ -27,6 +30,10 @@ pub(crate) const C_GET_REQUEST: u16 = 0x0010;
 pub(crate) const C_GET_RESPONSE: u16 = 0x8010;
 pub(crate) const C_MOVE_REQUEST: u16 = 0x0021;
 pub(crate) const C_MOVE_RESPONSE: u16 = 0x8021;
+pub(crate) const N_EVENT_REPORT_REQUEST: u16 = 0x0100;
+pub(crate) const N_EVENT_REPORT_RESPONSE: u16 = 0x8100;
+pub(crate) const N_ACTION_REQUEST: u16 = 0x0130;
+pub(crate) const N_ACTION_RESPONSE: u16 = 0x8130;
 pub(crate) const C_FIND_REQUEST: u16 = 0x0020;
 pub(crate) const C_FIND_RESPONSE: u16 = 0x8020;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
@@ -41,6 +48,13 @@ pub(crate) const STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS: u16 = 0xA702;
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
 pub(crate) const DATA_SET_PRESENT: u16 = 0x0000;
 pub(crate) const PRIORITY_MEDIUM: u16 = 0x0000;
+
+/// Storage Commitment Push Model Action Type ID: request storage commitment (PS3.4 K.2.2.1).
+pub(crate) const ACTION_TYPE_STORAGE_COMMITMENT_REQUEST: u16 = 1;
+/// Storage Commitment Event Type ID: request complete, success (PS3.4 K.2.2.3).
+pub(crate) const EVENT_TYPE_STORAGE_COMMITMENT_SUCCESS: u16 = 1;
+/// Storage Commitment Event Type ID: request complete, failures exist (PS3.4 K.2.2.3).
+pub(crate) const EVENT_TYPE_STORAGE_COMMITMENT_FAILURES: u16 = 2;
 
 /// A parsed command set, limited to the services this crate implements.
 #[derive(Clone, Debug)]
@@ -68,6 +82,20 @@ pub(crate) enum Command {
         message_id: u16,
         sop_class: String,
         destination: String,
+        has_data: bool,
+    },
+    NAction {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
+        action_type: u16,
+        has_data: bool,
+    },
+    NEventReport {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
+        event_type: u16,
         has_data: bool,
     },
     Unsupported {
@@ -446,6 +474,172 @@ fn check_counted_response(
     })
 }
 
+/// Build an N-ACTION-RQ command set. The attribute list follows the command on the association.
+pub(crate) fn n_action_request(
+    sop_class: &str,
+    sop_instance: &str,
+    action_type: u16,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_ACTION_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(ACTION_TYPE_ID, Vr::Us, Value::from_u16s(&[action_type]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build an N-ACTION-RSP command set.
+pub(crate) fn n_action_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+    has_data: bool,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(
+        COMMAND_FIELD,
+        Vr::Us,
+        Value::from_u16s(&[N_ACTION_RESPONSE]),
+    );
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[if has_data {
+            DATA_SET_PRESENT
+        } else {
+            NO_DATA_SET
+        }]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-ACTION-RSP and return its status and whether a data set follows.
+pub(crate) fn check_n_action_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(command, message_id, N_ACTION_RESPONSE, "N-ACTION-RSP")
+}
+
+/// Build an N-EVENT-REPORT-RQ command set. The event information follows the command.
+pub(crate) fn n_event_report_request(
+    sop_class: &str,
+    sop_instance: &str,
+    event_type: u16,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(
+        COMMAND_FIELD,
+        Vr::Us,
+        Value::from_u16s(&[N_EVENT_REPORT_REQUEST]),
+    );
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(EVENT_TYPE_ID, Vr::Us, Value::from_u16s(&[event_type]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build an N-EVENT-REPORT-RSP command set.
+pub(crate) fn n_event_report_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(
+        COMMAND_FIELD,
+        Vr::Us,
+        Value::from_u16s(&[N_EVENT_REPORT_RESPONSE]),
+    );
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-EVENT-REPORT-RSP and return its status.
+pub(crate) fn check_n_event_report_response(command: &[u8], message_id: u16) -> Result<u16> {
+    let response = check_n_response(
+        command,
+        message_id,
+        N_EVENT_REPORT_RESPONSE,
+        "N-EVENT-REPORT-RSP",
+    )?;
+    Ok(response.status)
+}
+
+fn check_n_response(
+    command: &[u8],
+    message_id: u16,
+    expected: u16,
+    expected_name: &str,
+) -> Result<Response> {
+    let set = decode(command)?;
+    let field = set.u16(COMMAND_FIELD)?;
+    if field != expected {
+        return Err(Error::Dimse(format!(
+            "expected {expected_name}, got command field 0x{field:04X}"
+        )));
+    }
+    let responded = set.u16(MESSAGE_ID_BEING_RESPONDED_TO)?;
+    if responded != message_id {
+        return Err(Error::Dimse(format!(
+            "the response answers message {responded}, expected {message_id}"
+        )));
+    }
+    Ok(Response {
+        status: set.u16(STATUS)?,
+        has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+    })
+}
+
 /// The command field of a command set, without parsing the rest.
 pub(crate) fn command_field(command: &[u8]) -> Result<u16> {
     Ok(decode(command)?.u16(COMMAND_FIELD)?)
@@ -483,6 +677,20 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             message_id: set.u16(MESSAGE_ID)?,
             sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             destination: set.string(MOVE_DESTINATION)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        N_ACTION_REQUEST => Ok(Command::NAction {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            action_type: set.u16(ACTION_TYPE_ID)?,
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        N_EVENT_REPORT_REQUEST => Ok(Command::NEventReport {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            event_type: set.u16(EVENT_TYPE_ID)?,
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
         C_FIND_REQUEST => Ok(Command::Find {
@@ -606,6 +814,82 @@ mod tests {
         assert_eq!(response.status, STATUS_SUCCESS);
         assert_eq!(response.completed, 2);
         assert_eq!(response.failed, 1);
+    }
+
+    #[test]
+    fn an_n_action_command_round_trips() {
+        let command = n_action_request("1.2.3", "2.25.1", 1, 9).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NAction {
+                message_id,
+                sop_class,
+                sop_instance,
+                action_type,
+                has_data,
+            } => {
+                assert_eq!(message_id, 9);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "2.25.1");
+                assert_eq!(action_type, 1);
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let response =
+            n_action_response("1.2.3", "2.25.1", 9, STATUS_SUCCESS, false).expect("response");
+        let response = check_n_action_response(&response, 9).expect("check");
+        assert_eq!(response.status, STATUS_SUCCESS);
+        assert!(!response.has_data);
+    }
+
+    #[test]
+    fn an_n_event_report_command_round_trips() {
+        let command = n_event_report_request("1.2.3", "2.25.1", 1, 9).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NEventReport {
+                message_id,
+                sop_class,
+                sop_instance,
+                event_type,
+                has_data,
+            } => {
+                assert_eq!(message_id, 9);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "2.25.1");
+                assert_eq!(event_type, 1);
+                assert!(has_data);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let response =
+            n_event_report_response("1.2.3", "2.25.1", 9, STATUS_SUCCESS).expect("response");
+        assert_eq!(
+            check_n_event_report_response(&response, 9).expect("check"),
+            STATUS_SUCCESS
+        );
+    }
+
+    #[test]
+    fn wrong_n_responses_are_rejected() {
+        let response =
+            n_event_report_response("1.2.3", "2.25.1", 8, STATUS_SUCCESS).expect("response");
+        assert!(matches!(
+            check_n_action_response(&response, 9),
+            Err(Error::Dimse(_))
+        ));
+
+        let response =
+            n_action_response("1.2.3", "2.25.1", 7, STATUS_SUCCESS, false).expect("response");
+        assert!(matches!(
+            check_n_action_response(&response, 9),
+            Err(Error::Dimse(_))
+        ));
+        assert!(matches!(
+            check_n_event_report_response(&response, 7),
+            Err(Error::Dimse(_))
+        ));
     }
 
     #[test]

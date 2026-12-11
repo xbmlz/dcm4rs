@@ -19,6 +19,7 @@ const ITEM_TRANSFER_SYNTAX: u8 = 0x40;
 const ITEM_USER_INFORMATION: u8 = 0x50;
 const USER_MAX_LENGTH: u8 = 0x51;
 const USER_IMPLEMENTATION_CLASS_UID: u8 = 0x52;
+const USER_ROLE_SELECTION: u8 = 0x54;
 const USER_IMPLEMENTATION_VERSION: u8 = 0x55;
 
 /// Largest PDU body accepted, so a malformed peer cannot ask for an unbounded allocation.
@@ -34,6 +35,17 @@ pub(crate) struct PresentationContext {
     pub(crate) result: u8,
 }
 
+/// The SCP/SCU roles negotiated for one SOP Class (PS3.8 D.3.3.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RoleSelection {
+    /// The SOP Class the roles apply to.
+    pub(crate) abstract_syntax: String,
+    /// Whether the association requestor may act as an SCU.
+    pub(crate) scu: bool,
+    /// Whether the association requestor may act as an SCP.
+    pub(crate) scp: bool,
+}
+
 /// The association fields shared by A-ASSOCIATE-RQ and A-ASSOCIATE-AC.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Associate {
@@ -41,6 +53,7 @@ pub(crate) struct Associate {
     pub(crate) calling_ae: String,
     pub(crate) application_context: String,
     pub(crate) presentation_contexts: Vec<PresentationContext>,
+    pub(crate) role_selections: Vec<RoleSelection>,
     pub(crate) max_pdu_length: u32,
     pub(crate) implementation_class_uid: String,
     pub(crate) implementation_version: String,
@@ -210,6 +223,9 @@ fn encode_associate(associate: &Associate, accept: bool) -> Result<Vec<u8>> {
         USER_MAX_LENGTH,
         &associate.max_pdu_length.to_be_bytes(),
     )?);
+    for role in &associate.role_selections {
+        user.extend_from_slice(&item(USER_ROLE_SELECTION, &role_selection(role))?);
+    }
     if !associate.implementation_class_uid.is_empty() {
         user.extend_from_slice(&item(
             USER_IMPLEMENTATION_CLASS_UID,
@@ -238,6 +254,7 @@ fn parse_associate(body: &[u8]) -> Result<Associate> {
         calling_ae: text(&body[20..36]),
         application_context: String::new(),
         presentation_contexts: Vec::new(),
+        role_selections: Vec::new(),
         max_pdu_length: 16384,
         implementation_class_uid: String::new(),
         implementation_version: String::new(),
@@ -294,12 +311,37 @@ fn parse_user_information(item: &[u8], associate: &mut Associate) -> Result<()> 
                 }
             }
             USER_IMPLEMENTATION_CLASS_UID => associate.implementation_class_uid = text(sub),
+            USER_ROLE_SELECTION => associate.role_selections.push(parse_role_selection(sub)?),
             USER_IMPLEMENTATION_VERSION => associate.implementation_version = text(sub),
             _ => {}
         }
         offset += 4 + sub.len();
     }
     Ok(())
+}
+
+fn role_selection(role: &RoleSelection) -> Vec<u8> {
+    let mut body = role.abstract_syntax.as_bytes().to_vec();
+    if body.len() % 2 == 1 {
+        body.push(0);
+    }
+    body.push(u8::from(role.scu));
+    body.push(u8::from(role.scp));
+    body
+}
+
+fn parse_role_selection(sub: &[u8]) -> Result<RoleSelection> {
+    if sub.len() < 3 {
+        return Err(Error::Pdu(
+            "SCP/SCU role selection item is shorter than three bytes".to_owned(),
+        ));
+    }
+    let split = sub.len() - 2;
+    Ok(RoleSelection {
+        abstract_syntax: text(&sub[..split]),
+        scu: sub[split] != 0,
+        scp: sub[split + 1] != 0,
+    })
 }
 
 fn parse_pdata(body: &[u8]) -> Result<Vec<Pdv>> {
@@ -431,6 +473,7 @@ mod tests {
                 transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
                 result: 0,
             }],
+            role_selections: Vec::new(),
             max_pdu_length: 16384,
             implementation_class_uid: "2.25.1".to_owned(),
             implementation_version: "TEST".to_owned(),
@@ -448,6 +491,47 @@ mod tests {
             }
             other => panic!("unexpected PDU: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_role_selection_item_round_trips() {
+        let request = Pdu::AssociateRequest(Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: "1.2.840.10008.3.1.1.1".to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: 1,
+                abstract_syntax: "1.2.840.10008.5.1.4.1.1.20.1".to_owned(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: 0,
+            }],
+            role_selections: vec![RoleSelection {
+                abstract_syntax: "1.2.840.10008.5.1.4.1.1.20.1".to_owned(),
+                scu: true,
+                scp: true,
+            }],
+            max_pdu_length: 16384,
+            implementation_class_uid: "2.25.1".to_owned(),
+            implementation_version: "TEST".to_owned(),
+        });
+        match round_trip(request) {
+            Pdu::AssociateRequest(associate) => {
+                assert_eq!(associate.role_selections.len(), 1);
+                let role = &associate.role_selections[0];
+                assert_eq!(role.abstract_syntax, "1.2.840.10008.5.1.4.1.1.20.1");
+                assert!(role.scu);
+                assert!(role.scp);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_short_role_selection_item_is_rejected() {
+        assert!(matches!(
+            parse_role_selection(&[0, 0]),
+            Err(Error::Pdu(message)) if message.contains("shorter than three")
+        ));
     }
 
     #[test]
@@ -507,6 +591,7 @@ mod tests {
                 transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
                 result: 0,
             }],
+            role_selections: Vec::new(),
             max_pdu_length: 16384,
             implementation_class_uid: "2.25.1".to_owned(),
             implementation_version: "TEST".to_owned(),

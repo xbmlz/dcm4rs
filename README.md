@@ -227,8 +227,8 @@ See [data/README.md](data/README.md) for the source files.
 ## Networking
 
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
-C-STORE, C-FIND, C-GET and C-MOVE, as both requestor and provider. Two transports share the same
-protocol code:
+C-STORE, C-FIND, C-GET, C-MOVE and the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT),
+as both requestor and provider. Two transports share the same protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.
@@ -287,7 +287,13 @@ sub-operations over the association and `Scu::get` delivers each one to a store 
 returns the status and sub-operation counts. C-MOVE goes through `ScpHandler::move_to`, which
 returns the destination association details and the instances; the provider opens its own
 association to that destination, sends C-STORE sub-operations, and `Scu::move_to` returns the
-final status and counts. The package stays `publish = false`.
+final status and counts. Storage Commitment goes through `ScpHandler::storage_commitment`, which
+reports the instances it could not commit; the provider answers N-ACTION and then sends the
+N-EVENT-REPORT on the same association, and `Scu::storage_commitment` returns the committed and
+failed instances. The association that proposes the Storage Commitment context must ask for both
+roles (`ContextProposal::new_with_roles(id, STORAGE_COMMITMENT_PUSH_MODEL, &[...], true, true)`),
+and the provider grants the requestor SCP role from `ScpHandler::supports_scu_role`. The package
+stays `publish = false`.
 
 ## Contributing
 
@@ -340,7 +346,7 @@ JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit a
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
-C-FIND, C-GET and C-MOVE, as both requestor and provider.
+C-FIND, C-GET, C-MOVE and the Storage Commitment Push Model, as both requestor and provider.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 
