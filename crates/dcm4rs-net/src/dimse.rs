@@ -1,4 +1,4 @@
-//! DIMSE command sets (PS3.7 Section 6), Verification and C-STORE.
+//! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE and C-FIND.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -18,9 +18,13 @@ pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
 
 pub(crate) const C_STORE_REQUEST: u16 = 0x0001;
 pub(crate) const C_STORE_RESPONSE: u16 = 0x8001;
+pub(crate) const C_FIND_REQUEST: u16 = 0x0020;
+pub(crate) const C_FIND_RESPONSE: u16 = 0x8020;
 pub(crate) const C_ECHO_REQUEST: u16 = 0x0030;
 pub(crate) const C_ECHO_RESPONSE: u16 = 0x8030;
 pub(crate) const STATUS_SUCCESS: u16 = 0x0000;
+pub(crate) const STATUS_PENDING: u16 = 0xFF00;
+pub(crate) const STATUS_PENDING_WARNING: u16 = 0xFF01;
 pub(crate) const STATUS_SOP_CLASS_NOT_SUPPORTED: u16 = 0x0122;
 pub(crate) const STATUS_CANNOT_UNDERSTAND: u16 = 0xC000;
 pub(crate) const NO_DATA_SET: u16 = 0x0101;
@@ -39,9 +43,30 @@ pub(crate) enum Command {
         sop_instance: String,
         has_data: bool,
     },
+    Find {
+        message_id: u16,
+        sop_class: String,
+        has_data: bool,
+    },
     Unsupported {
         field: u16,
     },
+}
+
+/// The fields of a pending or final C-FIND response this crate needs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Response {
+    pub(crate) status: u16,
+    pub(crate) has_data: bool,
+}
+
+/// The fields of a C-FIND-RQ a provider needs to answer it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FindInvocation<'a> {
+    pub(crate) context_id: u8,
+    pub(crate) message_id: u16,
+    pub(crate) sop_class: &'a str,
+    pub(crate) has_data: bool,
 }
 
 /// Build a C-ECHO-RQ command set.
@@ -156,6 +181,63 @@ pub(crate) fn check_store_response(command: &[u8], message_id: u16) -> Result<u1
     Ok(set.u16(STATUS)?)
 }
 
+/// Build a C-FIND-RQ command set. The identifier follows the command on the association.
+pub(crate) fn find_request(sop_class: &str, message_id: u16) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_FIND_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(PRIORITY, Vr::Us, Value::from_u16s(&[PRIORITY_MEDIUM]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[DATA_SET_PRESENT]),
+    );
+    encode(&set)
+}
+
+/// Build a C-FIND-RSP command set.
+pub(crate) fn find_response(
+    sop_class: &str,
+    message_id: u16,
+    status: u16,
+    has_data: bool,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[C_FIND_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[if has_data {
+            DATA_SET_PRESENT
+        } else {
+            NO_DATA_SET
+        }]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Parse a C-FIND response command set.
+pub(crate) fn parse_response(command: &[u8]) -> Result<Response> {
+    let set = decode(command)?;
+    Ok(Response {
+        status: set.u16(STATUS)?,
+        has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+    })
+}
+
+/// Whether a C-FIND response status means more responses will follow.
+pub(crate) fn is_pending(status: u16) -> bool {
+    matches!(status, STATUS_PENDING | STATUS_PENDING_WARNING)
+}
+
 /// Parse a command set into the service it requests.
 pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
     let set = decode(command)?;
@@ -168,6 +250,11 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             message_id: set.u16(MESSAGE_ID)?,
             sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             sop_instance: set.string(AFFECTED_SOP_INSTANCE_UID)?.into_owned(),
+            has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        C_FIND_REQUEST => Ok(Command::Find {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(AFFECTED_SOP_CLASS_UID)?.into_owned(),
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
         }),
         other => Ok(Command::Unsupported { field: other }),
@@ -239,13 +326,21 @@ mod tests {
     }
 
     #[test]
+    fn pending_statuses_are_recognized() {
+        assert!(is_pending(STATUS_PENDING));
+        assert!(is_pending(STATUS_PENDING_WARNING));
+        assert!(!is_pending(STATUS_SUCCESS));
+        assert!(!is_pending(STATUS_CANNOT_UNDERSTAND));
+    }
+
+    #[test]
     fn an_unsupported_command_is_reported() {
         let mut set = DataSet::new();
-        let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[0x0020]));
+        let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[0x7777]));
         let command = encode(&set).expect("encode");
         assert!(matches!(
             parse_command(&command),
-            Ok(Command::Unsupported { field: 0x0020 })
+            Ok(Command::Unsupported { field: 0x7777 })
         ));
     }
 }

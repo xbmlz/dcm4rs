@@ -226,11 +226,11 @@ See [data/README.md](data/README.md) for the source files.
 
 ## Networking
 
-The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO) and
-C-STORE, as both requestor and provider. Two transports share the same protocol code:
+The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
+C-STORE and C-FIND, as both requestor and provider. Two transports share the same protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
-- the `tokio` feature adds `AsyncScu` and `AsyncScp`, which can share a runtime with axum.
+- the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.
 
 Blocking requestor and provider:
 
@@ -250,7 +250,7 @@ fn main() -> dcm4rs_net::Result<()> {
 }
 ```
 
-The same service over Tokio; run it alongside `axum::serve` on the same runtime:
+The same service with the `tokio` feature:
 
 ```rust
 use dcm4rs_net::{AsyncScp, AsyncScu, ScuConfig};
@@ -279,8 +279,10 @@ crate uses `std::net` and pulls in no async runtime. For many associations, spaw
 `serve_one` call, or move the blocking `Scp` to a dedicated thread or `spawn_blocking`.
 
 C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
-set over an accepted Storage presentation context. C-FIND, C-GET and C-MOVE are not implemented
-yet, and the package stays `publish = false` until the rest of the services land.
+set over an accepted Storage presentation context. C-FIND queries go to `ScpHandler::find`, which
+returns the matching data sets; `Scu::find` invokes a callback for each pending response and
+returns the final status. C-GET and C-MOVE are not implemented yet, and the package stays
+`publish = false` until the rest of the services land.
 
 ## Contributing
 
@@ -315,7 +317,7 @@ The workspace:
 Cargo.toml  virtual workspace
 crates/dcm4rs/      library: Tag / Vr / Value / Element / DataSet, dictionary, file and pixel I/O
 crates/dcm4rs-cli/  package `dcm4rs-cli`: the `dcm4rs` command and the dictionary generator
-crates/dcm4rs-net/  package `dcm4rs-net`: the DICOM upper layer and C-ECHO, requestor and provider
+crates/dcm4rs-net/  package `dcm4rs-net`: the DICOM upper layer and DIMSE services
 data/               PS3.6 DocBook source (not committed)
 ```
 
@@ -332,13 +334,13 @@ frame iteration, RLE Lossless, baseline
 JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit and 12-bit JPEG /
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
-The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO) and
-C-STORE, as both requestor and provider.
+The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE
+and C-FIND, as both requestor and provider.
 
 Not implemented yet:
 
-- C-FIND, C-GET and C-MOVE in `dcm4rs-net`, which currently provides association negotiation,
-  C-ECHO and C-STORE.
+- C-GET and C-MOVE in `dcm4rs-net`, which currently provides association negotiation, C-ECHO,
+  C-STORE and C-FIND.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

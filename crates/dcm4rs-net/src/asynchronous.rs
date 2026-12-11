@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dcm4rs::{DataSet, TransferSyntax};
+use dcm4rs::DataSet;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
@@ -12,8 +12,8 @@ use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{decode_pdu, encode_pdu, parse_header, Pdu, Pdv};
 use crate::protocol::{
-    self, AcceptedContext, ContextProposal, ScpConfig, ScpHandler, ScuConfig, StoreRequest,
-    StoreResponse,
+    self, AcceptedContext, ContextProposal, FindRequest, ScpConfig, ScpHandler, ScuConfig,
+    StoreRequest, StoreResponse,
 };
 
 fn timed_out(what: &str) -> Error {
@@ -60,7 +60,7 @@ async fn write_pdu(
     Ok(())
 }
 
-/// A Tokio DIMSE requestor for Verification and C-STORE.
+/// A Tokio DIMSE requestor for Verification, C-STORE and C-FIND.
 #[derive(Debug)]
 pub struct AsyncScu {
     stream: TcpStream,
@@ -145,35 +145,67 @@ impl AsyncScu {
             .find(|context| context.abstract_syntax == sop_class)
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
-        let transfer_syntax =
-            TransferSyntax::from_uid(&context.transfer_syntax).ok_or_else(|| {
-                Error::Dimse(format!(
-                    "unknown transfer syntax {}",
-                    context.transfer_syntax
-                ))
-            })?;
-        let transfer_syntax = match transfer_syntax {
-            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian => {
-                transfer_syntax
-            }
-            _ => {
-                return Err(Error::Dimse(
-                    "only uncompressed little-endian data sets are supported".to_owned(),
-                ))
-            }
-        };
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
         let data = dataset.write(transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::store_request(sop_class, sop_instance, message_id)?;
         self.send_command(context_id, &command).await?;
-        for pdv in protocol::data_pdvs(&data, self.max_pdu_length, context_id) {
-            write_pdu(&mut self.stream, &Pdu::PData(vec![pdv]), self.timeout).await?;
-        }
+        self.send_data(context_id, &data).await?;
 
         let response = self.read_command(context_id).await?;
         let status = dimse::check_store_response(&response, message_id)?;
         Ok(StoreResponse { status })
+    }
+
+    /// Send C-FIND-RQ and invoke `on_response` for each pending response.
+    ///
+    /// Returns the final status. Returning an error from `on_response` stops delivering further
+    /// responses; the rest are drained so the association stays usable, and the error is returned
+    /// in place of the final status.
+    pub async fn find<F>(
+        &mut self,
+        sop_class: &str,
+        query: &DataSet,
+        mut on_response: F,
+    ) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<()>,
+    {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let context_id = context.id;
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        let query_bytes = query.write(transfer_syntax)?;
+
+        let message_id = self.next_message_id();
+        let command = dimse::find_request(sop_class, message_id)?;
+        self.send_command(context_id, &command).await?;
+        self.send_data(context_id, &query_bytes).await?;
+
+        let mut callback_error = None;
+        loop {
+            let command = self.read_command(context_id).await?;
+            let response = dimse::parse_response(&command)?;
+            if response.has_data {
+                let data = self.read_data(context_id).await?;
+                let dataset = DataSet::read(&data, transfer_syntax)?;
+                if callback_error.is_none() {
+                    if let Err(error) = on_response(&dataset) {
+                        callback_error = Some(error);
+                    }
+                }
+            }
+            if !dimse::is_pending(response.status) {
+                if let Some(error) = callback_error {
+                    return Err(error);
+                }
+                return Ok(response.status);
+            }
+        }
     }
 
     /// Send A-RELEASE-RQ and wait for A-RELEASE-RP.
@@ -201,6 +233,55 @@ impl AsyncScu {
             write_pdu(&mut self.stream, &Pdu::PData(vec![pdv]), self.timeout).await?;
         }
         Ok(())
+    }
+
+    async fn send_data(&mut self, context_id: u8, data: &[u8]) -> Result<()> {
+        for pdv in protocol::data_pdvs(data, self.max_pdu_length, context_id) {
+            write_pdu(&mut self.stream, &Pdu::PData(vec![pdv]), self.timeout).await?;
+        }
+        Ok(())
+    }
+
+    async fn read_data(&mut self, context_id: u8) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        loop {
+            match read_pdu(&mut self.stream, self.timeout).await? {
+                Pdu::PData(pdvs) => {
+                    let mut last = false;
+                    for pdv in pdvs {
+                        if pdv.context_id != context_id {
+                            continue;
+                        }
+                        if pdv.command {
+                            return Err(Error::Dimse(
+                                "the peer sent a command while a data set was expected".to_owned(),
+                            ));
+                        }
+                        data.extend_from_slice(&pdv.data);
+                        last |= pdv.last;
+                    }
+                    if last {
+                        return Ok(data);
+                    }
+                }
+                Pdu::ReleaseRequest => {
+                    let _ = write_pdu(&mut self.stream, &Pdu::ReleaseResponse, self.timeout).await;
+                    return Err(Error::Dimse(
+                        "the peer released the association during a request".to_owned(),
+                    ));
+                }
+                Pdu::Abort { source, reason } => {
+                    return Err(Error::Dimse(format!(
+                        "the peer aborted (source {source}, reason {reason})"
+                    )))
+                }
+                other => {
+                    return Err(Error::Pdu(format!(
+                        "unexpected PDU while reading a data set: {other:?}"
+                    )))
+                }
+            }
+        }
     }
 
     async fn read_command(&mut self, context_id: u8) -> Result<Vec<u8>> {
@@ -292,7 +373,7 @@ impl AsyncScp {
     /// Accept associations forever, spawning one Tokio task per connection.
     ///
     /// Errors from an individual association are passed to `on_error`; the accept loop keeps
-    /// running. This is the method to spawn alongside an HTTP server on the same runtime.
+    /// running. This is the method to spawn on a Tokio runtime.
     pub async fn serve<F>(self, on_error: F) -> Result<()>
     where
         F: Fn(Error) + Send + Sync + 'static,
@@ -416,6 +497,35 @@ async fn serve_commands(
                         )
                         .await?;
                     }
+                    Command::Find {
+                        message_id,
+                        sop_class,
+                        has_data,
+                    } => {
+                        let status = handle_find(
+                            &mut stream,
+                            &config,
+                            handler,
+                            accepted,
+                            dimse::FindInvocation {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                has_data,
+                            },
+                            config.timeout,
+                        )
+                        .await?;
+                        let response = dimse::find_response(&sop_class, message_id, status, false)?;
+                        send_command(
+                            &mut stream,
+                            context_id,
+                            &response,
+                            config.max_pdu_length,
+                            config.timeout,
+                        )
+                        .await?;
+                    }
                     Command::Unsupported { field } => {
                         return Err(Error::Dimse(format!(
                             "unsupported command field 0x{field:04X}"
@@ -498,6 +608,71 @@ async fn read_data(stream: &mut TcpStream, timeout: Option<Duration>) -> Result<
     }
 }
 
+async fn handle_find(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+    accepted: &[AcceptedContext],
+    invocation: dimse::FindInvocation<'_>,
+    timeout: Option<Duration>,
+) -> Result<u16> {
+    let dimse::FindInvocation {
+        context_id,
+        message_id,
+        sop_class,
+        has_data,
+    } = invocation;
+    let context = match accepted.iter().find(|context| context.id == context_id) {
+        Some(context) if context.abstract_syntax == sop_class => context,
+        Some(_) => return Ok(dimse::STATUS_SOP_CLASS_NOT_SUPPORTED),
+        None => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
+    };
+    let transfer_syntax = match protocol::parse_transfer_syntax(&context.transfer_syntax) {
+        Ok(syntax) => syntax,
+        Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
+    };
+    let query = if has_data {
+        let data = read_data(stream, timeout).await?;
+        match DataSet::read(&data, transfer_syntax) {
+            Ok(query) => query,
+            Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
+        }
+    } else {
+        DataSet::new()
+    };
+
+    let responses = match handler.find(FindRequest {
+        sop_class,
+        query: &query,
+    }) {
+        Ok(responses) => responses,
+        Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
+    };
+    for response in responses {
+        let encoded = match response.write(transfer_syntax) {
+            Ok(encoded) => encoded,
+            Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
+        };
+        let command = dimse::find_response(sop_class, message_id, dimse::STATUS_PENDING, true)?;
+        send_command(stream, context_id, &command, config.max_pdu_length, timeout).await?;
+        send_data(stream, context_id, &encoded, config.max_pdu_length, timeout).await?;
+    }
+    Ok(dimse::STATUS_SUCCESS)
+}
+
+async fn send_data(
+    stream: &mut TcpStream,
+    context_id: u8,
+    data: &[u8],
+    max_pdu_length: u32,
+    timeout: Option<Duration>,
+) -> Result<()> {
+    for pdv in protocol::data_pdvs(data, max_pdu_length as usize, context_id) {
+        write_pdu(stream, &Pdu::PData(vec![pdv]), timeout).await?;
+    }
+    Ok(())
+}
+
 async fn send_command(
     stream: &mut TcpStream,
     context_id: u8,
@@ -515,7 +690,7 @@ async fn send_command(
 mod tests {
     use std::time::Duration;
 
-    use dcm4rs::DataSet;
+    use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
     use super::*;
     use crate::pdu::{Associate, PresentationContext};
@@ -876,6 +1051,95 @@ mod tests {
             Err(Error::Dimse(message)) => assert!(message.contains("unknown transfer syntax")),
             other => panic!("unexpected result: {other:?}"),
         }
+        server.await.expect("server task");
+    }
+
+    const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
+    const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);
+
+    #[tokio::test]
+    async fn a_find_continues_after_a_pending_warning() {
+        let (listener, addr) = listener().await;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let _ = read_pdu(&mut stream, timeout()).await;
+            write_pdu(
+                &mut stream,
+                &acceptance(vec![accepted_context()]),
+                timeout(),
+            )
+            .await
+            .expect("accept");
+            let command = command_bytes(read_pdu(&mut stream, timeout()).await.expect("command"));
+            let set = dimse::decode(&command).expect("decode command");
+            let message_id = set.u16(dimse::MESSAGE_ID).expect("message id");
+            let _ = read_pdu(&mut stream, timeout()).await.expect("query");
+
+            let mut dataset = DataSet::new();
+            let _ = dataset.set(PATIENT_NAME, Vr::Pn, Value::from_str("FOUND^PATIENT"));
+            let data = dataset
+                .write(TransferSyntax::ExplicitVrLittleEndian)
+                .expect("find result");
+
+            let pending =
+                dimse::find_response(FIND, message_id, dimse::STATUS_PENDING_WARNING, true)
+                    .expect("pending response");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: pending,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("pending command");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: false,
+                    last: true,
+                    data,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("pending data");
+
+            let final_response =
+                dimse::find_response(FIND, message_id, dimse::STATUS_SUCCESS, false)
+                    .expect("final response");
+            write_pdu(
+                &mut stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 1,
+                    command: true,
+                    last: true,
+                    data: final_response,
+                }]),
+                timeout(),
+            )
+            .await
+            .expect("final command");
+        });
+
+        let proposals = [ContextProposal::new(1, FIND, &["1.2.840.10008.1.2.1"])];
+        let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals)
+            .await
+            .expect("associate");
+        let mut names = Vec::new();
+        let status = scu
+            .find(FIND, &DataSet::new(), |response| {
+                names.push(response.string(PATIENT_NAME)?.to_string());
+                Ok(())
+            })
+            .await
+            .expect("find");
+        assert_eq!(status, dimse::STATUS_SUCCESS);
+        assert_eq!(names, vec!["FOUND^PATIENT"]);
         server.await.expect("server task");
     }
 }
