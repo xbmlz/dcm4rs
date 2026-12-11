@@ -107,7 +107,7 @@ impl Scu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let data = dataset.write(transfer_syntax)?;
+        let data = protocol::encode_dataset(dataset, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::store_request(sop_class, sop_instance, message_id)?;
@@ -135,7 +135,7 @@ impl Scu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::find_request(sop_class, message_id)?;
@@ -180,7 +180,7 @@ impl Scu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::get_request(sop_class, message_id)?;
@@ -283,7 +283,7 @@ impl Scu {
             .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
         let context_id = context.id;
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
-        let query_bytes = query.write(transfer_syntax)?;
+        let query_bytes = protocol::encode_dataset(query, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::move_request(sop_class, destination, message_id)?;
@@ -329,7 +329,7 @@ impl Scu {
         let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
         let transaction_uid = generate_uid()?.as_str().to_owned();
         let dataset = protocol::storage_commitment_request_dataset(&transaction_uid, instances);
-        let dataset_bytes = dataset.write(transfer_syntax)?;
+        let dataset_bytes = protocol::encode_dataset(&dataset, transfer_syntax)?;
 
         let message_id = self.next_message_id();
         let command = dimse::n_action_request(
@@ -391,7 +391,7 @@ impl Scu {
         dataset: &DataSet,
     ) -> Result<NResponse> {
         let (context_id, transfer_syntax) = self.service_context(sop_class)?;
-        let dataset_bytes = dataset.write(transfer_syntax)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
         let message_id = self.next_message_id();
         let command = dimse::n_create_request(sop_class, sop_instance, message_id)?;
         self.send_command(context_id, &command)?;
@@ -418,7 +418,7 @@ impl Scu {
         dataset: &DataSet,
     ) -> Result<NResponse> {
         let (context_id, transfer_syntax) = self.service_context(sop_class)?;
-        let dataset_bytes = dataset.write(transfer_syntax)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
         let message_id = self.next_message_id();
         let command = dimse::n_set_request(sop_class, sop_instance, message_id)?;
         self.send_command(context_id, &command)?;
@@ -1037,7 +1037,7 @@ fn handle_find(
         Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
     };
     for response in responses {
-        let encoded = match response.write(transfer_syntax) {
+        let encoded = match protocol::encode_dataset(&response, transfer_syntax) {
             Ok(encoded) => encoded,
             Err(_) => return Ok(dimse::STATUS_CANNOT_UNDERSTAND),
         };
@@ -1145,7 +1145,7 @@ fn handle_get(
                 continue;
             }
         };
-        let data = match instance.data.write(store_syntax) {
+        let data = match protocol::encode_dataset(&instance.data, store_syntax) {
             Ok(data) => data,
             Err(_) => {
                 result.failed = result.failed.saturating_add(1);
@@ -1247,7 +1247,7 @@ fn handle_move(
         proposals.push(ContextProposal::new(
             context_id,
             instance.sop_class.clone(),
-            &protocol::SUPPORTED_TRANSFER_SYNTAXES,
+            protocol::SUPPORTED_TRANSFER_SYNTAXES,
         ));
     }
 
@@ -1482,7 +1482,7 @@ fn handle_n_service(
     let transfer_syntax =
         context.and_then(|context| protocol::parse_transfer_syntax(&context.transfer_syntax).ok());
     let response_bytes = match (&response, transfer_syntax) {
-        (Some(dataset), Some(syntax)) => Some(dataset.write(syntax)?),
+        (Some(dataset), Some(syntax)) => Some(protocol::encode_dataset(dataset, syntax)?),
         _ => None,
     };
     let command = if create {
@@ -2289,20 +2289,46 @@ mod tests {
     }
 
     #[test]
-    fn a_store_with_an_encapsulated_transfer_syntax_is_reported() {
+    fn a_store_with_an_encapsulated_transfer_syntax_is_sent() {
         let encapsulated = "1.2.840.10008.1.2.4.50";
         let (addr, handle) = fake_server(move |stream| {
             let _ = read_pdu(stream);
             write_pdu(stream, &acceptance(vec![context(3, encapsulated)])).expect("accept");
+            let command = match read_pdu(stream) {
+                Ok(Pdu::PData(pdvs)) => pdvs.into_iter().next().expect("command").data,
+                other => panic!("unexpected PDU: {other:?}"),
+            };
+            let message_id = match dimse::parse_command(&command).expect("command") {
+                Command::Store { message_id, .. } => message_id,
+                other => panic!("unexpected command: {other:?}"),
+            };
+            let _ = read_pdu(stream);
+            let response = dimse::store_response(CT, "1.2.3", message_id, dimse::STATUS_SUCCESS)
+                .expect("response");
+            write_pdu(
+                stream,
+                &Pdu::PData(vec![Pdv {
+                    context_id: 3,
+                    command: true,
+                    last: true,
+                    data: response,
+                }]),
+            )
+            .expect("response");
         });
         let proposals = [ContextProposal::new(3, CT, &[encapsulated])];
         let mut scu =
             Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
-        match scu.store(CT, "1.2.3", &DataSet::new()) {
-            Err(Error::Dimse(message)) => assert!(message.contains("only uncompressed")),
-            other => panic!("unexpected result: {other:?}"),
-        }
+        let response = scu.store(CT, "1.2.3", &store_dataset()).expect("store");
+        assert!(response.is_success());
         handle.join().expect("server thread");
+    }
+
+    fn store_dataset() -> DataSet {
+        let mut dataset = DataSet::new();
+        dataset.set_string(Tag::new(0x0008, 0x0016), Vr::Ui, CT);
+        dataset.set_string(Tag::new(0x0008, 0x0018), Vr::Ui, "1.2.3");
+        dataset
     }
 
     #[test]

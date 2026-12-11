@@ -229,7 +229,10 @@ See [data/README.md](data/README.md) for the source files.
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
 C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT) and
 the Modality Performed Procedure Step SOP Class (N-CREATE / N-SET), as both requestor and provider.
-Two transports share the same protocol code:
+Associations can also negotiate the encapsulated transfer syntaxes this crate can produce — RLE
+Lossless, JPEG Baseline, JPEG-LS Lossless, JPEG 2000 Lossless and JPEG XL Lossless — and a data
+set with native Pixel Data is compressed to the negotiated syntax on the way out. Two transports
+share the same protocol code:
 
 - the blocking `Scu` and `Scp` are always available and use `std::net`;
 - the `tokio` feature adds `AsyncScu` and `AsyncScp` for Tokio-based async use.

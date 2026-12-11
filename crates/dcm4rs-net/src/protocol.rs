@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use dcm4rs::{DataSet, Tag, TransferSyntax, Vr};
+use dcm4rs::{DataSet, DicomFile, Tag, TransferSyntax, Vr};
 
 use crate::dimse;
 use crate::error::{Error, Result};
@@ -14,8 +14,17 @@ pub(crate) const IMPLEMENTATION_VERSION: &str = "DCM4RS_NET_0.4";
 pub(crate) const MAX_PDU_LENGTH: u32 = 16384;
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CONTEXT_ID: u8 = 1;
-pub(crate) const SUPPORTED_TRANSFER_SYNTAXES: [&str; 2] =
-    ["1.2.840.10008.1.2.1", "1.2.840.10008.1.2"];
+/// The transfer syntaxes proposed by default and accepted by the default handler: the
+/// uncompressed little-endian syntaxes and the encapsulated ones this crate can produce.
+pub(crate) const SUPPORTED_TRANSFER_SYNTAXES: &[&str] = &[
+    "1.2.840.10008.1.2.1",     // Explicit VR Little Endian
+    "1.2.840.10008.1.2",       // Implicit VR Little Endian
+    "1.2.840.10008.1.2.5",     // RLE Lossless
+    "1.2.840.10008.1.2.4.50",  // JPEG Baseline
+    "1.2.840.10008.1.2.4.80",  // JPEG-LS Lossless
+    "1.2.840.10008.1.2.4.90",  // JPEG 2000 Lossless
+    "1.2.840.10008.1.2.4.110", // JPEG XL Lossless
+];
 
 pub(crate) const CONTEXT_ACCEPTED: u8 = 0;
 pub(crate) const CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED: u8 = 3;
@@ -414,16 +423,37 @@ impl ScpHandler for () {
 
 /// Resolve a negotiated transfer syntax for uncompressed data sets.
 pub(crate) fn parse_transfer_syntax(uid: &str) -> Result<TransferSyntax> {
-    let syntax = TransferSyntax::from_uid(uid)
-        .ok_or_else(|| Error::Dimse(format!("unknown transfer syntax {uid}")))?;
-    match syntax {
-        TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian => {
-            Ok(syntax)
-        }
-        _ => Err(Error::Dimse(
-            "only uncompressed little-endian data sets are supported".to_owned(),
-        )),
+    TransferSyntax::from_uid(uid)
+        .ok_or_else(|| Error::Dimse(format!("unknown transfer syntax {uid}")))
+}
+
+/// Encode a data set for the negotiated transfer syntax.
+///
+/// When the syntax is encapsulated and the data set still carries native Pixel Data, the frames
+/// are compressed to that syntax first; a data set without Pixel Data (an identifier, an
+/// attribute list) and one that already carries encapsulated Pixel Data are written as is.
+pub(crate) fn encode_dataset(dataset: &DataSet, syntax: TransferSyntax) -> Result<Vec<u8>> {
+    let TransferSyntax::Encapsulated(uid) = syntax else {
+        return Ok(dataset.write(syntax)?);
+    };
+    let pixel_data = Tag::new(0x7fe0, 0x0010);
+    if !dataset.contains(pixel_data) || dataset.encapsulated_frames().is_ok() {
+        return Ok(dataset.write(syntax)?);
     }
+    let mut file = DicomFile::new(dataset.clone(), TransferSyntax::ExplicitVrLittleEndian)?;
+    match uid {
+        "1.2.840.10008.1.2.5" => file.compress_rle()?,
+        "1.2.840.10008.1.2.4.50" => file.compress_jpeg(90)?,
+        "1.2.840.10008.1.2.4.80" => file.compress_jpegls()?,
+        "1.2.840.10008.1.2.4.90" => file.compress_j2k()?,
+        "1.2.840.10008.1.2.4.110" => file.compress_jxl()?,
+        _ => {
+            return Err(Error::Dimse(format!(
+                "cannot produce the transfer syntax {uid}"
+            )))
+        }
+    }
+    Ok(file.dataset.write(syntax)?)
 }
 
 /// The default Verification presentation context.
@@ -431,7 +461,7 @@ pub(crate) fn verification_context() -> ContextProposal {
     ContextProposal::new(
         CONTEXT_ID,
         dimse::VERIFICATION_SOP_CLASS,
-        &SUPPORTED_TRANSFER_SYNTAXES,
+        SUPPORTED_TRANSFER_SYNTAXES,
     )
 }
 
@@ -1081,6 +1111,42 @@ mod tests {
         let empty = DataSet::new();
         assert!(parse_storage_commitment_request(&empty).is_err());
         assert!(parse_storage_commitment_report(&empty, 1).is_err());
+    }
+
+    #[test]
+    fn encapsulated_syntaxes_are_supported_and_compress_on_send() {
+        assert!(parse_transfer_syntax("1.2.840.10008.1.2.5").is_ok());
+        assert!(parse_transfer_syntax("1.2.840.10008.1.2.4.90").is_ok());
+        assert!(parse_transfer_syntax("1.2.3").is_err());
+
+        let mut image = DataSet::new();
+        image.set_string(
+            Tag::new(0x0008, 0x0016),
+            Vr::Ui,
+            dimse::VERIFICATION_SOP_CLASS,
+        );
+        image.set_string(Tag::new(0x0008, 0x0018), Vr::Ui, "1.2.3");
+        image.set_u16(Tag::new(0x0028, 0x0002), 1);
+        image.set_string(Tag::new(0x0028, 0x0004), Vr::Cs, "MONOCHROME2");
+        image.set_u16(Tag::new(0x0028, 0x0010), 2);
+        image.set_u16(Tag::new(0x0028, 0x0011), 2);
+        image.set_u16(Tag::new(0x0028, 0x0100), 8);
+        image.set_u16(Tag::new(0x0028, 0x0101), 8);
+        image.set_u16(Tag::new(0x0028, 0x0102), 7);
+        image.set_u16(Tag::new(0x0028, 0x0103), 0);
+        let _ = image.set(
+            Tag::new(0x7fe0, 0x0010),
+            Vr::Ob,
+            dcm4rs::Value::from_bytes(vec![1u8, 2, 3, 4]),
+        );
+
+        let syntax = TransferSyntax::Encapsulated("1.2.840.10008.1.2.5");
+        let bytes = encode_dataset(&image, syntax).expect("encode");
+        let read = DataSet::read(&bytes, syntax).expect("read");
+        assert!(!read.encapsulated_frames().expect("frames").is_empty());
+
+        let empty = DataSet::new();
+        assert!(encode_dataset(&empty, syntax).is_ok());
     }
 
     #[test]
