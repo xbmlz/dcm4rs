@@ -289,7 +289,9 @@ set over an accepted Storage presentation context. C-FIND queries go to `ScpHand
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
 returns the final status. `Scu::find_until` takes a callback that returns `bool` instead:
 returning `false` sends a C-CANCEL-RQ, and the provider ends its pending responses with status
-`0xFE00`. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
+`0xFE00`. A requestor can present a user identity in the A-ASSOCIATE-RQ with
+`ScuConfig::user_identity`; `ScpHandler::user_identity` validates it (the default rejects it with
+reason 2, authentication failure) and `Scu::user_identity_response` reports the answer. C-GET retrieves through `ScpHandler::get`: the provider sends C-STORE
 sub-operations over the association and `Scu::get` delivers each one to a store callback, then
 returns the status and sub-operation counts. C-MOVE goes through `ScpHandler::move_to`, which
 returns the destination association details and the instances; the provider opens its own

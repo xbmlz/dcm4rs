@@ -21,6 +21,9 @@ const USER_MAX_LENGTH: u8 = 0x51;
 const USER_IMPLEMENTATION_CLASS_UID: u8 = 0x52;
 const USER_ROLE_SELECTION: u8 = 0x54;
 const USER_IMPLEMENTATION_VERSION: u8 = 0x55;
+const USER_USER_IDENTITY: u8 = 0x58;
+const USER_USER_IDENTITY_RESPONSE: u8 = 0x59;
+const USER_USER_IDENTITY_NEGATIVE: u8 = 0x5A;
 
 /// Largest PDU body accepted, so a malformed peer cannot ask for an unbounded allocation.
 const MAX_PDU_BODY: usize = 16 * 1024 * 1024;
@@ -46,6 +49,31 @@ pub(crate) struct RoleSelection {
     pub(crate) scp: bool,
 }
 
+/// A user identity carried in the A-ASSOCIATE-RQ user information (PS3.8 9.3.3.7.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserIdentity {
+    /// User Identity Type: 1 username, 2 username and password, 3 Kerberos, 4 SAML,
+    /// 5 JSON Web Token.
+    pub(crate) identity_type: u8,
+    /// Whether the requestor asks the provider to answer with a positive response.
+    pub(crate) positive_response_requested: bool,
+    /// Primary identity field: the username, or the Kerberos ticket and so on.
+    pub(crate) primary: Vec<u8>,
+    /// Secondary identity field: the password for type 2.
+    pub(crate) secondary: Vec<u8>,
+}
+
+/// The answer to a user identity, carried in the A-ASSOCIATE-AC (PS3.8 9.3.3.7.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserIdentityResponse {
+    /// Whether the identity was accepted.
+    pub(crate) positive: bool,
+    /// Reason for a negative response (PS3.8 Table 9-21).
+    pub(crate) reason: u8,
+    /// Server response data.
+    pub(crate) response: Vec<u8>,
+}
+
 /// The association fields shared by A-ASSOCIATE-RQ and A-ASSOCIATE-AC.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Associate {
@@ -54,6 +82,8 @@ pub(crate) struct Associate {
     pub(crate) application_context: String,
     pub(crate) presentation_contexts: Vec<PresentationContext>,
     pub(crate) role_selections: Vec<RoleSelection>,
+    pub(crate) user_identity: Option<UserIdentity>,
+    pub(crate) user_identity_response: Option<UserIdentityResponse>,
     pub(crate) max_pdu_length: u32,
     pub(crate) implementation_class_uid: String,
     pub(crate) implementation_version: String,
@@ -226,6 +256,17 @@ fn encode_associate(associate: &Associate, accept: bool) -> Result<Vec<u8>> {
     for role in &associate.role_selections {
         user.extend_from_slice(&item(USER_ROLE_SELECTION, &role_selection(role))?);
     }
+    if let Some(identity) = &associate.user_identity {
+        user.extend_from_slice(&item(USER_USER_IDENTITY, &user_identity(identity)?)?);
+    }
+    if let Some(response) = &associate.user_identity_response {
+        let kind = if response.positive {
+            USER_USER_IDENTITY_RESPONSE
+        } else {
+            USER_USER_IDENTITY_NEGATIVE
+        };
+        user.extend_from_slice(&item(kind, &user_identity_response(response)?)?);
+    }
     if !associate.implementation_class_uid.is_empty() {
         user.extend_from_slice(&item(
             USER_IMPLEMENTATION_CLASS_UID,
@@ -255,6 +296,8 @@ fn parse_associate(body: &[u8]) -> Result<Associate> {
         application_context: String::new(),
         presentation_contexts: Vec::new(),
         role_selections: Vec::new(),
+        user_identity: None,
+        user_identity_response: None,
         max_pdu_length: 16384,
         implementation_class_uid: String::new(),
         implementation_version: String::new(),
@@ -313,6 +356,21 @@ fn parse_user_information(item: &[u8], associate: &mut Associate) -> Result<()> 
             USER_IMPLEMENTATION_CLASS_UID => associate.implementation_class_uid = text(sub),
             USER_ROLE_SELECTION => associate.role_selections.push(parse_role_selection(sub)?),
             USER_IMPLEMENTATION_VERSION => associate.implementation_version = text(sub),
+            USER_USER_IDENTITY => associate.user_identity = Some(parse_user_identity(sub)?),
+            USER_USER_IDENTITY_RESPONSE => {
+                associate.user_identity_response = Some(UserIdentityResponse {
+                    positive: true,
+                    reason: 0,
+                    response: parse_user_identity_response(sub, false)?,
+                });
+            }
+            USER_USER_IDENTITY_NEGATIVE => {
+                associate.user_identity_response = Some(UserIdentityResponse {
+                    positive: false,
+                    reason: sub.first().copied().unwrap_or(1),
+                    response: parse_user_identity_response(sub, true)?,
+                });
+            }
             _ => {}
         }
         offset += 4 + sub.len();
@@ -328,6 +386,74 @@ fn role_selection(role: &RoleSelection) -> Vec<u8> {
     body.push(u8::from(role.scu));
     body.push(u8::from(role.scp));
     body
+}
+
+fn user_identity(identity: &UserIdentity) -> Result<Vec<u8>> {
+    let primary = u16::try_from(identity.primary.len())
+        .map_err(|_| Error::Pdu("user identity primary field does not fit 16 bits".to_owned()))?;
+    let secondary = u16::try_from(identity.secondary.len())
+        .map_err(|_| Error::Pdu("user identity secondary field does not fit 16 bits".to_owned()))?;
+    let mut body = Vec::new();
+    body.push(identity.identity_type);
+    body.push(u8::from(identity.positive_response_requested));
+    body.extend_from_slice(&primary.to_be_bytes());
+    body.extend_from_slice(&identity.primary);
+    body.extend_from_slice(&secondary.to_be_bytes());
+    body.extend_from_slice(&identity.secondary);
+    Ok(body)
+}
+
+fn user_identity_response(response: &UserIdentityResponse) -> Result<Vec<u8>> {
+    let length = u16::try_from(response.response.len())
+        .map_err(|_| Error::Pdu("user identity response does not fit 16 bits".to_owned()))?;
+    let mut body = Vec::new();
+    if !response.positive {
+        body.push(response.reason);
+    }
+    body.extend_from_slice(&length.to_be_bytes());
+    body.extend_from_slice(&response.response);
+    Ok(body)
+}
+
+fn parse_user_identity(sub: &[u8]) -> Result<UserIdentity> {
+    if sub.len() < 4 {
+        return Err(Error::Pdu(
+            "user identity item is shorter than four bytes".to_owned(),
+        ));
+    }
+    let primary_length = usize::from(u16::from_be_bytes([sub[2], sub[3]]));
+    let primary_end = 4 + primary_length;
+    let primary = sub
+        .get(4..primary_end)
+        .ok_or_else(|| Error::Pdu("user identity primary field runs past the item".to_owned()))?;
+    let secondary_length = sub
+        .get(primary_end..primary_end + 2)
+        .ok_or_else(|| Error::Pdu("user identity secondary length is missing".to_owned()))?;
+    let secondary_length = usize::from(u16::from_be_bytes([
+        secondary_length[0],
+        secondary_length[1],
+    ]));
+    let secondary = sub
+        .get(primary_end + 2..primary_end + 2 + secondary_length)
+        .ok_or_else(|| Error::Pdu("user identity secondary field runs past the item".to_owned()))?;
+    Ok(UserIdentity {
+        identity_type: sub[0],
+        positive_response_requested: sub[1] != 0,
+        primary: primary.to_vec(),
+        secondary: secondary.to_vec(),
+    })
+}
+
+fn parse_user_identity_response(sub: &[u8], negative: bool) -> Result<Vec<u8>> {
+    let length_offset = if negative { 1 } else { 0 };
+    let length = sub
+        .get(length_offset..length_offset + 2)
+        .ok_or_else(|| Error::Pdu("user identity response length is missing".to_owned()))?;
+    let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+    let response = sub
+        .get(length_offset + 2..length_offset + 2 + length)
+        .ok_or_else(|| Error::Pdu("user identity response runs past the item".to_owned()))?;
+    Ok(response.to_vec())
 }
 
 fn parse_role_selection(sub: &[u8]) -> Result<RoleSelection> {
@@ -474,6 +600,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: 16384,
             implementation_class_uid: "2.25.1".to_owned(),
             implementation_version: "TEST".to_owned(),
@@ -488,6 +616,71 @@ mod tests {
                     associate.presentation_contexts[0].abstract_syntax,
                     "1.2.840.10008.5.1.4.1.1.1"
                 );
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_user_identity_round_trips() {
+        let request = Pdu::AssociateRequest(Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: "1.2.840.10008.3.1.1.1".to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: 1,
+                abstract_syntax: "1.2.840.10008.5.1.4.1.1.1".to_owned(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: 0,
+            }],
+            role_selections: Vec::new(),
+            user_identity: Some(UserIdentity {
+                identity_type: 2,
+                positive_response_requested: true,
+                primary: b"user".to_vec(),
+                secondary: b"secret".to_vec(),
+            }),
+            user_identity_response: None,
+            max_pdu_length: 16384,
+            implementation_class_uid: "2.25.1".to_owned(),
+            implementation_version: "TEST".to_owned(),
+        });
+        match round_trip(request) {
+            Pdu::AssociateRequest(associate) => {
+                let identity = associate.user_identity.expect("identity");
+                assert_eq!(identity.identity_type, 2);
+                assert!(identity.positive_response_requested);
+                assert_eq!(identity.primary, b"user");
+                assert_eq!(identity.secondary, b"secret");
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_negative_user_identity_response_round_trips() {
+        let accept = Pdu::AssociateAccept(Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: "1.2.840.10008.3.1.1.1".to_owned(),
+            presentation_contexts: Vec::new(),
+            role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: Some(UserIdentityResponse {
+                positive: false,
+                reason: 2,
+                response: b"denied".to_vec(),
+            }),
+            max_pdu_length: 16384,
+            implementation_class_uid: "2.25.1".to_owned(),
+            implementation_version: "TEST".to_owned(),
+        });
+        match round_trip(accept) {
+            Pdu::AssociateAccept(associate) => {
+                let response = associate.user_identity_response.expect("response");
+                assert!(!response.positive);
+                assert_eq!(response.reason, 2);
+                assert_eq!(response.response, b"denied");
             }
             other => panic!("unexpected PDU: {other:?}"),
         }
@@ -510,6 +703,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: 16384,
             implementation_class_uid: "2.25.1".to_owned(),
             implementation_version: "TEST".to_owned(),
@@ -592,6 +787,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: 16384,
             implementation_class_uid: "2.25.1".to_owned(),
             implementation_version: "TEST".to_owned(),

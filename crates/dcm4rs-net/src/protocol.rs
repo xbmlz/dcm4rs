@@ -6,7 +6,10 @@ use dcm4rs::{DataSet, DicomFile, Tag, TransferSyntax, Vr};
 
 use crate::dimse;
 use crate::error::{Error, Result};
-use crate::pdu::{Associate, Pdu, Pdv, PresentationContext, RoleSelection};
+use crate::pdu::{
+    Associate, Pdu, Pdv, PresentationContext, RoleSelection, UserIdentity as PduUserIdentity,
+    UserIdentityResponse as PduUserIdentityResponse,
+};
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";
 pub(crate) const IMPLEMENTATION_CLASS_UID: &str = "2.25.101434506383359568524238503030854870362";
@@ -40,6 +43,67 @@ pub const STORAGE_COMMITMENT_PUSH_MODEL: &str = "1.2.840.10008.5.1.4.1.1.20.1";
 /// The Modality Performed Procedure Step SOP Class (`1.2.840.10008.3.1.2.3.3`).
 pub const MPPS_SOP_CLASS: &str = "1.2.840.10008.3.1.2.3.3";
 
+/// A user identity presented in the A-ASSOCIATE-RQ (PS3.8 9.3.3.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIdentity {
+    /// User Identity Type: 1 username, 2 username and password, 3 Kerberos, 4 SAML,
+    /// 5 JSON Web Token.
+    pub identity_type: u8,
+    /// Whether the requestor asks the provider to answer with a positive response.
+    pub positive_response_requested: bool,
+    /// Primary identity field: the username, or the Kerberos ticket and so on.
+    pub primary: Vec<u8>,
+    /// Secondary identity field: the password for type 2.
+    pub secondary: Vec<u8>,
+}
+
+impl UserIdentity {
+    /// A username (User Identity Type 1).
+    pub fn username(username: &str) -> Self {
+        Self {
+            identity_type: 1,
+            positive_response_requested: false,
+            primary: username.as_bytes().to_vec(),
+            secondary: Vec::new(),
+        }
+    }
+
+    /// A username and password (User Identity Type 2).
+    pub fn username_password(username: &str, password: &str) -> Self {
+        Self {
+            identity_type: 2,
+            positive_response_requested: false,
+            primary: username.as_bytes().to_vec(),
+            secondary: password.as_bytes().to_vec(),
+        }
+    }
+}
+
+/// The requestor's identity as delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct UserIdentityRequest<'a> {
+    /// User Identity Type: 1 username, 2 username and password, 3 Kerberos, 4 SAML,
+    /// 5 JSON Web Token.
+    pub identity_type: u8,
+    /// Whether the requestor asks for a positive response.
+    pub positive_response_requested: bool,
+    /// Primary identity field.
+    pub primary: &'a [u8],
+    /// Secondary identity field.
+    pub secondary: &'a [u8],
+}
+
+/// The provider's answer to a user identity (PS3.8 9.3.3.7.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIdentityResponse {
+    /// Whether the identity was accepted.
+    pub positive: bool,
+    /// Reason for a negative response: 1 no reason given, 2 authentication failure.
+    pub reason: u8,
+    /// Server response data.
+    pub response: Vec<u8>,
+}
+
 /// Configuration for a Verification requestor.
 #[derive(Clone, Debug)]
 pub struct ScuConfig {
@@ -52,6 +116,8 @@ pub struct ScuConfig {
     /// Maximum PDU length this requestor advertises it can receive in the A-ASSOCIATE-RQ user
     /// information (PS3.8 9.3.2.3).
     pub max_pdu_length: u32,
+    /// User identity presented in the A-ASSOCIATE-RQ (PS3.8 9.3.3.7); `None` sends none.
+    pub user_identity: Option<UserIdentity>,
 }
 
 impl Default for ScuConfig {
@@ -61,6 +127,7 @@ impl Default for ScuConfig {
             called_ae: "ANY-SCP".to_owned(),
             timeout: Some(DEFAULT_TIMEOUT),
             max_pdu_length: MAX_PDU_LENGTH,
+            user_identity: None,
         }
     }
 }
@@ -437,6 +504,18 @@ pub trait ScpHandler: Send + Sync {
         false
     }
 
+    /// Validate the user identity presented in the A-ASSOCIATE-RQ and answer it. The default
+    /// rejects it with reason 2 (authentication failure); a handler that accepts identities
+    /// should answer `positive: true`.
+    fn user_identity(&self, request: UserIdentityRequest<'_>) -> Result<UserIdentityResponse> {
+        let _ = request;
+        Ok(UserIdentityResponse {
+            positive: false,
+            reason: 2,
+            response: Vec::new(),
+        })
+    }
+
     /// Report which instances of a Storage Commitment request could not be committed. The
     /// default commits every instance.
     fn storage_commitment(
@@ -566,6 +645,16 @@ pub(crate) fn associate_request_with_contexts(
                 scp: context.scp_role,
             })
             .collect(),
+        user_identity: config
+            .user_identity
+            .as_ref()
+            .map(|identity| PduUserIdentity {
+                identity_type: identity.identity_type,
+                positive_response_requested: identity.positive_response_requested,
+                primary: identity.primary.clone(),
+                secondary: identity.secondary.clone(),
+            }),
+        user_identity_response: None,
         max_pdu_length: config.max_pdu_length,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -647,12 +736,34 @@ pub(crate) fn accept_association(
         });
     }
 
+    let user_identity_response = request.user_identity.as_ref().map(|identity| {
+        let answer = handler
+            .user_identity(UserIdentityRequest {
+                identity_type: identity.identity_type,
+                positive_response_requested: identity.positive_response_requested,
+                primary: &identity.primary,
+                secondary: &identity.secondary,
+            })
+            .unwrap_or_else(|_| UserIdentityResponse {
+                positive: false,
+                reason: 2,
+                response: Vec::new(),
+            });
+        PduUserIdentityResponse {
+            positive: answer.positive,
+            reason: answer.reason,
+            response: answer.response,
+        }
+    });
+
     let accept = Pdu::AssociateAccept(Associate {
         called_ae: request.called_ae.clone(),
         calling_ae: request.calling_ae.clone(),
         application_context: APPLICATION_CONTEXT.to_owned(),
         presentation_contexts: contexts,
         role_selections,
+        user_identity: None,
+        user_identity_response,
         max_pdu_length: config.max_pdu_length,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -664,7 +775,7 @@ pub(crate) fn accept_association(
 pub(crate) fn negotiate_contexts(
     pdu: Pdu,
     proposals: &[ContextProposal],
-) -> Result<(Vec<AcceptedContext>, usize)> {
+) -> Result<(Vec<AcceptedContext>, usize, Option<UserIdentityResponse>)> {
     match pdu {
         Pdu::AssociateAccept(accept) => {
             let mut contexts = Vec::new();
@@ -709,7 +820,16 @@ pub(crate) fn negotiate_contexts(
             } else {
                 (accept.max_pdu_length as usize).min(MAX_PDU_LENGTH as usize)
             };
-            Ok((contexts, max_pdu_length))
+            let user_identity_response =
+                accept
+                    .user_identity_response
+                    .as_ref()
+                    .map(|response| UserIdentityResponse {
+                        positive: response.positive,
+                        reason: response.reason,
+                        response: response.response.clone(),
+                    });
+            Ok((contexts, max_pdu_length, user_identity_response))
         }
         Pdu::AssociateReject {
             result,
@@ -947,6 +1067,8 @@ mod tests {
                 result: 0,
             }],
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -1057,12 +1179,14 @@ mod tests {
                 result: CONTEXT_ACCEPTED,
             }],
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: 4096,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
         });
         let proposals = [verification_context()];
-        let (contexts, max_pdu_length) = negotiate_contexts(accept, &proposals).expect("accept");
+        let (contexts, max_pdu_length, _) = negotiate_contexts(accept, &proposals).expect("accept");
         assert_eq!(contexts.len(), 1);
         assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
         assert_eq!(max_pdu_length, 4096);
@@ -1105,6 +1229,80 @@ mod tests {
         }
     }
 
+    struct IdentityScp;
+
+    impl ScpHandler for IdentityScp {
+        fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+            abstract_syntax == dimse::VERIFICATION_SOP_CLASS
+        }
+
+        fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+            self.supports_abstract(abstract_syntax) && transfer_syntax == "1.2.840.10008.1.2.1"
+        }
+
+        fn user_identity(&self, request: UserIdentityRequest<'_>) -> Result<UserIdentityResponse> {
+            assert_eq!(request.identity_type, 2);
+            assert_eq!(request.primary, b"user");
+            assert_eq!(request.secondary, b"secret");
+            Ok(UserIdentityResponse {
+                positive: true,
+                reason: 0,
+                response: Vec::new(),
+            })
+        }
+    }
+
+    fn identity_request() -> Associate {
+        Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: APPLICATION_CONTEXT.to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: CONTEXT_ID,
+                abstract_syntax: dimse::VERIFICATION_SOP_CLASS.to_owned(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: 0,
+            }],
+            role_selections: Vec::new(),
+            user_identity: Some(PduUserIdentity {
+                identity_type: 2,
+                positive_response_requested: true,
+                primary: b"user".to_vec(),
+                secondary: b"secret".to_vec(),
+            }),
+            user_identity_response: None,
+            max_pdu_length: MAX_PDU_LENGTH,
+            implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
+            implementation_version: IMPLEMENTATION_VERSION.to_owned(),
+        }
+    }
+
+    #[test]
+    fn accept_answers_a_user_identity() {
+        let (accept, _) =
+            accept_association(&identity_request(), &ScpConfig::default(), &IdentityScp);
+        match accept {
+            Pdu::AssociateAccept(accept) => {
+                let response = accept.user_identity_response.expect("response");
+                assert!(response.positive);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_default_handler_rejects_a_user_identity() {
+        let (accept, _) = accept_association(&identity_request(), &ScpConfig::default(), &());
+        match accept {
+            Pdu::AssociateAccept(accept) => {
+                let response = accept.user_identity_response.expect("response");
+                assert!(!response.positive);
+                assert_eq!(response.reason, 2);
+            }
+            other => panic!("unexpected PDU: {other:?}"),
+        }
+    }
+
     #[test]
     fn accept_grants_the_requested_scp_role() {
         let request = Associate {
@@ -1122,6 +1320,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -1191,6 +1391,8 @@ mod tests {
                 scu: true,
                 scp: true,
             }],
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -1351,6 +1553,8 @@ mod extra_tests {
                 result: CONTEXT_ACCEPTED,
             }],
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
