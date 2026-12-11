@@ -1253,24 +1253,19 @@ const CANCEL_CHECK_INTERVAL: usize = 16;
 /// How long a provider waits for a C-CANCEL when it checks between pending responses.
 const CANCEL_POLL_TIMEOUT: Duration = Duration::from_millis(2);
 
-/// Whether a C-CANCEL-RQ for `message_id` has arrived, without consuming an unrelated PDU.
+/// Whether a C-CANCEL-RQ for `message_id` has arrived.
 ///
-/// The check waits at most [`CANCEL_POLL_TIMEOUT`] and uses `peek`, so a timeout leaves the
-/// stream untouched; only once a byte is available is the PDU read, under the session timeout.
+/// The read is given at most [`CANCEL_POLL_TIMEOUT`]. A timeout leaves the stream usable as
+/// long as no bytes had arrived; if data was arriving at the boundary the association is
+/// already ambiguous, and the error surfaces on the next read.
 fn poll_cancel(stream: &mut TcpStream, message_id: u16) -> Result<bool> {
     let previous = stream.read_timeout()?;
     stream.set_read_timeout(Some(CANCEL_POLL_TIMEOUT))?;
-    let mut probe = [0u8; 1];
-    let ready = stream.peek(&mut probe);
+    let pdu = read_pdu(stream);
     let _ = stream.set_read_timeout(previous);
-    match ready {
-        Ok(0) => {
-            return Err(Error::Dimse(
-                "the peer closed the association while sending C-FIND responses".to_owned(),
-            ))
-        }
-        Ok(_) => {}
-        Err(error)
+    let pdu = match pdu {
+        Ok(pdu) => pdu,
+        Err(Error::Io(error))
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
@@ -1278,9 +1273,9 @@ fn poll_cancel(stream: &mut TcpStream, message_id: u16) -> Result<bool> {
         {
             return Ok(false)
         }
-        Err(error) => return Err(error.into()),
-    }
-    match read_pdu(stream)? {
+        Err(error) => return Err(error),
+    };
+    match pdu {
         Pdu::PData(pdvs) => {
             let (command, _) = read_command_pdvs(stream, pdvs)?;
             match dimse::parse_command(&command)? {

@@ -25,7 +25,7 @@ impl ScpHandler for FindHandler {
 
     fn find(&self, request: FindRequest<'_>) -> Result<Vec<DataSet>> {
         let _ = request;
-        Ok((0..200)
+        Ok((0..1000)
             .map(|index| {
                 let mut dataset = DataSet::new();
                 dataset.set_string(PATIENT_NAME, Vr::Lo, &format!("PATIENT{index}"));
