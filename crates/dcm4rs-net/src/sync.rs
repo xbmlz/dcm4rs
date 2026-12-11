@@ -1149,6 +1149,270 @@ mod tests {
         }
     }
 
+    const GET: &str = "1.2.840.10008.5.1.4.1.2.2.3";
+    const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
+
+    fn connect_for_get(addr: SocketAddr) -> Scu {
+        let proposals = [
+            ContextProposal::new(1, GET, &[EXPLICIT_LE]),
+            ContextProposal::new(3, CT, &[EXPLICIT_LE]),
+        ];
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate")
+    }
+
+    fn get_setup(stream: &mut TcpStream) -> u16 {
+        let _ = read_pdu(stream).expect("association request");
+        write_pdu(
+            stream,
+            &acceptance(vec![context(1, EXPLICIT_LE), context(3, EXPLICIT_LE)]),
+        )
+        .expect("accept");
+        let command = command_bytes(read_pdu(stream).expect("get command"));
+        let set = dimse::decode(&command).expect("decode get command");
+        let message_id = set.u16(dimse::MESSAGE_ID).expect("message id");
+        let _ = read_pdu(stream).expect("query");
+        message_id
+    }
+
+    fn c_store_command(message_id: u16, has_data: bool) -> Vec<u8> {
+        let mut set = DataSet::new();
+        let _ = set.set(dimse::AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(CT));
+        let _ = set.set(
+            dimse::AFFECTED_SOP_INSTANCE_UID,
+            Vr::Ui,
+            Value::from_str("1.2.3"),
+        );
+        let _ = set.set(
+            dimse::COMMAND_FIELD,
+            Vr::Us,
+            Value::from_u16s(&[dimse::C_STORE_REQUEST]),
+        );
+        let _ = set.set(dimse::MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+        let _ = set.set(
+            dimse::COMMAND_DATA_SET_TYPE,
+            Vr::Us,
+            Value::from_u16s(&[if has_data {
+                dimse::DATA_SET_PRESENT
+            } else {
+                dimse::NO_DATA_SET
+            }]),
+        );
+        dimse::encode(&set).expect("store command")
+    }
+
+    fn get_response_command(message_id: u16, status: u16) -> Vec<u8> {
+        dimse::get_response("1.2.3", message_id, status, 0, 0, 0).expect("get response")
+    }
+
+    fn send_command_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+        write_pdu(
+            stream,
+            &Pdu::PData(vec![Pdv {
+                context_id,
+                command: true,
+                last: true,
+                data,
+            }]),
+        )
+        .expect("command");
+    }
+
+    fn send_data_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+        write_pdu(
+            stream,
+            &Pdu::PData(vec![Pdv {
+                context_id,
+                command: false,
+                last: true,
+                data,
+            }]),
+        )
+        .expect("data");
+    }
+
+    fn encoded_dataset() -> Vec<u8> {
+        let mut dataset = DataSet::new();
+        let _ = dataset.set(PATIENT_NAME, Vr::Pn, Value::from_str("GET^PATIENT"));
+        dataset
+            .write(TransferSyntax::ExplicitVrLittleEndian)
+            .expect("data set")
+    }
+
+    #[test]
+    fn a_pending_get_response_is_ignored() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_PENDING),
+            );
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_SUCCESS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let result = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect("get");
+        assert!(result.is_success());
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_c_store_without_data_is_answered() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(stream, 3, c_store_command(message_id, false));
+
+            let response = command_bytes(read_pdu(stream).expect("c-store response"));
+            let set = dimse::decode(&response).expect("decode c-store response");
+            assert_eq!(
+                set.u16(dimse::COMMAND_FIELD).expect("command field"),
+                dimse::C_STORE_RESPONSE
+            );
+            assert_eq!(
+                set.u16(dimse::STATUS).expect("status"),
+                dimse::STATUS_CANNOT_UNDERSTAND
+            );
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_SUCCESS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let mut called = false;
+        let result = scu
+            .get(GET, &DataSet::new(), |_request| {
+                called = true;
+                Ok(StoreResponse::success())
+            })
+            .expect("get");
+        assert!(!called);
+        assert!(result.is_success());
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_second_c_store_after_a_callback_error_is_answered() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            let data = encoded_dataset();
+            send_command_set(stream, 3, c_store_command(10, true));
+            send_data_set(stream, 3, data.clone());
+            let _ = read_pdu(stream).expect("first c-store response");
+
+            send_command_set(stream, 3, c_store_command(11, true));
+            send_data_set(stream, 3, data);
+            let _ = read_pdu(stream).expect("second c-store response");
+
+            send_command_set(
+                stream,
+                1,
+                get_response_command(message_id, dimse::STATUS_UNABLE_TO_PERFORM_SUBOPERATIONS),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(GET, &DataSet::new(), |_request| {
+                Err(Error::Dimse("stop storing".to_owned()))
+            })
+            .expect_err("the callback error");
+        assert!(matches!(error, Error::Dimse(_)));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_get_aborted_by_the_peer_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            write_pdu(
+                stream,
+                &Pdu::Abort {
+                    source: 2,
+                    reason: 0,
+                },
+            )
+            .expect("abort");
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("abort");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("aborted")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_get_released_by_the_peer_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            write_pdu(stream, &Pdu::ReleaseRequest).expect("release request");
+            let _ = read_pdu(stream).expect("release response");
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("release");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("released")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_data_set_where_a_command_is_expected_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = get_setup(stream);
+            send_data_set(stream, 1, vec![0]);
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("data set");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("data set")));
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn an_unexpected_command_during_get_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let message_id = get_setup(stream);
+            send_command_set(
+                stream,
+                1,
+                dimse::echo_request(message_id).expect("echo request"),
+            );
+        });
+        let mut scu = connect_for_get(addr);
+        let error = scu
+            .get(
+                GET,
+                &DataSet::new(),
+                |_request| Ok(StoreResponse::success()),
+            )
+            .expect_err("unexpected command");
+        assert!(matches!(error, Error::Dimse(message) if message.contains("unexpected command")));
+        handle.join().expect("server thread");
+    }
+
     const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
     const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);
 

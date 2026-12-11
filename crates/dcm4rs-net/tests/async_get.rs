@@ -101,6 +101,36 @@ impl ScpHandler for FailingGetHandler {
 }
 
 #[tokio::test]
+async fn a_store_warning_is_counted_async() {
+    let handler = Arc::new(GetHandler);
+    let scp = AsyncScp::bind_with("127.0.0.1:0", ScpConfig::default(), handler)
+        .await
+        .expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let server = tokio::spawn(async move { scp.serve_one().await });
+
+    let proposals = [
+        ContextProposal::new(1, GET, &[EXPLICIT_LE]),
+        ContextProposal::new(3, CT, &[EXPLICIT_LE]),
+    ];
+    let mut scu = AsyncScu::connect_with_contexts(addr, &ScuConfig::default(), &proposals)
+        .await
+        .expect("associate");
+    let result = scu
+        .get(GET, &DataSet::new(), |_request| {
+            Ok(StoreResponse::failure(0xB000))
+        })
+        .await
+        .expect("get");
+    assert_eq!(result.status, 0xB000);
+    assert_eq!(result.completed, 0);
+    assert_eq!(result.failed, 0);
+    assert_eq!(result.warning, 1);
+    scu.release().await.expect("release");
+    server.await.expect("server task").expect("serve");
+}
+
+#[tokio::test]
 async fn a_handler_failure_is_returned_as_status_async() {
     let scp = AsyncScp::bind_with(
         "127.0.0.1:0",

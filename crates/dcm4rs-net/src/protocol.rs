@@ -689,4 +689,27 @@ mod extra_tests {
             Err(Error::Pdu(_))
         ));
     }
+
+    #[test]
+    fn the_default_get_is_rejected() {
+        let query = DataSet::new();
+        let error = ()
+            .get(GetRequest {
+                sop_class: "1.2.3",
+                query: &query,
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::Dimse(message) if message.contains("C-GET")));
+    }
+
+    #[test]
+    fn a_failed_get_result_is_not_success() {
+        let result = GetResult {
+            status: 0xC000,
+            completed: 0,
+            failed: 1,
+            warning: 0,
+        };
+        assert!(!result.is_success());
+    }
 }

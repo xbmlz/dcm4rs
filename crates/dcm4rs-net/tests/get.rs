@@ -96,6 +96,32 @@ impl ScpHandler for FailingGetHandler {
 }
 
 #[test]
+fn a_store_warning_is_counted() {
+    let handler = Arc::new(GetHandler);
+    let scp = Scp::bind_with("127.0.0.1:0", ScpConfig::default(), handler).expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let server = thread::spawn(move || scp.serve_one());
+
+    let proposals = [
+        ContextProposal::new(1, GET, &[EXPLICIT_LE]),
+        ContextProposal::new(3, CT, &[EXPLICIT_LE]),
+    ];
+    let mut scu =
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+    let result = scu
+        .get(GET, &DataSet::new(), |_request| {
+            Ok(StoreResponse::failure(0xB000))
+        })
+        .expect("get");
+    assert_eq!(result.status, 0xB000);
+    assert_eq!(result.completed, 0);
+    assert_eq!(result.failed, 0);
+    assert_eq!(result.warning, 1);
+    scu.release().expect("release");
+    server.join().expect("server thread").expect("serve");
+}
+
+#[test]
 fn a_handler_failure_is_returned_as_status() {
     let scp = Scp::bind_with(
         "127.0.0.1:0",
