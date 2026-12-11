@@ -1105,6 +1105,40 @@ mod tests {
     }
 
     #[test]
+    fn the_default_handler_rejects_the_n_services() {
+        let dataset = DataSet::new();
+        assert!(()
+            .n_get(NGetRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                attribute_identifiers: None,
+            })
+            .is_err());
+        assert!(()
+            .n_delete(NDeleteRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+            })
+            .is_err());
+        assert!(()
+            .n_event_report(NEventReportRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                event_type: 1,
+                dataset: &dataset,
+            })
+            .is_err());
+        assert!(()
+            .n_action(NActionRequest {
+                sop_class: "1.2.3",
+                sop_instance: "2.25.1",
+                action_type: 1,
+                dataset: &dataset,
+            })
+            .is_err());
+    }
+
+    #[test]
     fn accept_withholds_the_scp_role_when_the_provider_cannot_initiate() {
         let request = Associate {
             called_ae: "DCM4RS_SCP".to_owned(),

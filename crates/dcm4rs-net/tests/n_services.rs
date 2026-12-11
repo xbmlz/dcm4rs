@@ -110,3 +110,27 @@ fn n_get_delete_event_report_and_action_round_trip() {
     scu.release().expect("release");
     thread.join().expect("server").expect("serve");
 }
+
+#[test]
+fn an_event_report_without_the_scp_role_is_refused_locally() {
+    let scp =
+        Scp::bind_with("127.0.0.1:0", ScpConfig::default(), Arc::new(NHandler)).expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let thread = thread::spawn(move || scp.serve_one());
+    let proposals = [ContextProposal::new_with_roles(
+        1,
+        TEST_SOP_CLASS,
+        &[EXPLICIT_LE],
+        true,
+        false,
+    )];
+    let mut scu =
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+
+    assert!(scu
+        .n_event_report(TEST_SOP_CLASS, INSTANCE, 1, &DataSet::new())
+        .is_err());
+
+    scu.release().expect("release");
+    thread.join().expect("server").expect("serve");
+}
