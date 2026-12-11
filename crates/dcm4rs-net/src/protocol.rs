@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use dcm4rs::{DataSet, TransferSyntax};
+
 use crate::dimse;
 use crate::error::{Error, Result};
 use crate::pdu::{Associate, Pdu, Pdv, PresentationContext};
@@ -111,6 +113,15 @@ pub struct StoreRequest<'a> {
     pub data: &'a [u8],
 }
 
+/// A C-FIND request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct FindRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The parsed identifier data set.
+    pub query: &'a DataSet,
+}
+
 /// The status a [`ScpHandler`] returns for a C-STORE request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreResponse {
@@ -150,6 +161,12 @@ pub trait ScpHandler: Send + Sync {
         let _ = request;
         Err(Error::Dimse("C-STORE is not supported".to_owned()))
     }
+
+    /// Handle a C-FIND request and return the matching data sets. The default rejects it.
+    fn find(&self, request: FindRequest<'_>) -> Result<Vec<DataSet>> {
+        let _ = request;
+        Err(Error::Dimse("C-FIND is not supported".to_owned()))
+    }
 }
 
 impl ScpHandler for () {
@@ -160,6 +177,20 @@ impl ScpHandler for () {
     fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
         self.supports_abstract(abstract_syntax)
             && SUPPORTED_TRANSFER_SYNTAXES.contains(&transfer_syntax)
+    }
+}
+
+/// Resolve a negotiated transfer syntax for uncompressed data sets.
+pub(crate) fn parse_transfer_syntax(uid: &str) -> Result<TransferSyntax> {
+    let syntax = TransferSyntax::from_uid(uid)
+        .ok_or_else(|| Error::Dimse(format!("unknown transfer syntax {uid}")))?;
+    match syntax {
+        TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian => {
+            Ok(syntax)
+        }
+        _ => Err(Error::Dimse(
+            "only uncompressed little-endian data sets are supported".to_owned(),
+        )),
     }
 }
 
