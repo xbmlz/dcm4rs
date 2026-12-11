@@ -24,6 +24,9 @@
   the Storage Commitment N-EVENT-REPORT on the requestor's association.
 - `ScuConfig::max_pdu_length` sets the maximum PDU length the requestor advertises it can receive
   in the A-ASSOCIATE-RQ user information (default 16 KiB).
+- User Identity Negotiation (PS3.8 9.3.3.7): `ScuConfig::user_identity` presents a username,
+  username and password, or an opaque identity; `ScpHandler::user_identity` validates it (the
+  default rejects with reason 2), and `Scu::user_identity_response` reports the provider's answer.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.

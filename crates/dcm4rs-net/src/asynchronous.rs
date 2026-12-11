@@ -70,6 +70,7 @@ pub struct AsyncScu {
     stream: TcpStream,
     contexts: Vec<AcceptedContext>,
     max_pdu_length: usize,
+    user_identity_response: Option<protocol::UserIdentityResponse>,
     next_message_id: u16,
     timeout: Option<Duration>,
 }
@@ -94,12 +95,13 @@ impl AsyncScu {
             config.timeout,
         )
         .await?;
-        let (contexts, max_pdu_length) =
+        let (contexts, max_pdu_length, user_identity_response) =
             protocol::negotiate_contexts(read_pdu(&mut stream, config.timeout).await?, proposals)?;
         Ok(Self {
             stream,
             contexts,
             max_pdu_length,
+            user_identity_response,
             next_message_id: 1,
             timeout: config.timeout,
         })
@@ -108,6 +110,11 @@ impl AsyncScu {
     /// The presentation contexts the peer accepted.
     pub fn contexts(&self) -> &[AcceptedContext] {
         &self.contexts
+    }
+
+    /// The provider's answer to the user identity sent in the A-ASSOCIATE-RQ, if it answered.
+    pub fn user_identity_response(&self) -> Option<&protocol::UserIdentityResponse> {
+        self.user_identity_response.as_ref()
     }
 
     /// The transfer syntax accepted for Verification, or for the first context when there is no
@@ -1649,6 +1656,7 @@ async fn handle_move(
         called_ae: attempt.destination_ae.clone(),
         timeout: config.timeout,
         max_pdu_length: config.max_pdu_length,
+        user_identity: None,
     };
     let mut proposals: Vec<ContextProposal> = Vec::new();
     for instance in &attempt.instances {
@@ -2344,6 +2352,8 @@ mod tests {
             application_context: APPLICATION_CONTEXT.to_owned(),
             presentation_contexts: contexts,
             role_selections: Vec::new(),
+            user_identity: None,
+            user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),

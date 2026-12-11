@@ -38,8 +38,8 @@ pub use protocol::{
     MoveRequest, MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest,
     NGetRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig,
     StorageCommitmentFailure, StorageCommitmentItem, StorageCommitmentRequest,
-    StorageCommitmentResult, StoreRequest, StoreResponse, MPPS_SOP_CLASS,
-    STORAGE_COMMITMENT_PUSH_MODEL,
+    StorageCommitmentResult, StoreRequest, StoreResponse, UserIdentity, UserIdentityRequest,
+    UserIdentityResponse, MPPS_SOP_CLASS, STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
 
