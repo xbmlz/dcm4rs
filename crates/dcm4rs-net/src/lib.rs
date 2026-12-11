@@ -35,8 +35,9 @@ mod asynchronous;
 pub use error::{Error, Result};
 pub use protocol::{
     AcceptedContext, ContextProposal, FindRequest, GetInstance, GetRequest, GetResult, MoveAttempt,
-    MoveRequest, MoveResult, NCreateRequest, NResponse, NSetRequest, ScpConfig, ScpHandler,
-    ScuConfig, StorageCommitmentFailure, StorageCommitmentItem, StorageCommitmentRequest,
+    MoveRequest, MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest,
+    NGetRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig,
+    StorageCommitmentFailure, StorageCommitmentItem, StorageCommitmentRequest,
     StorageCommitmentResult, StoreRequest, StoreResponse, MPPS_SOP_CLASS,
     STORAGE_COMMITMENT_PUSH_MODEL,
 };

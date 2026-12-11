@@ -1,5 +1,5 @@
 //! DIMSE command sets (PS3.7 Section 6), Verification, C-STORE, C-FIND, C-GET, C-MOVE and the
-//! Storage Commitment N-ACTION / N-EVENT-REPORT pair.
+//! N-ACTION, N-EVENT-REPORT, N-CREATE, N-SET, N-GET and N-DELETE command sets.
 
 use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
@@ -17,6 +17,7 @@ pub(crate) const MOVE_DESTINATION: Tag = Tag::new(0x0000, 0x0600);
 pub(crate) const PRIORITY: Tag = Tag::new(0x0000, 0x0700);
 pub(crate) const COMMAND_DATA_SET_TYPE: Tag = Tag::new(0x0000, 0x0800);
 pub(crate) const STATUS: Tag = Tag::new(0x0000, 0x0900);
+pub(crate) const ATTRIBUTE_IDENTIFIER_LIST: Tag = Tag::new(0x0000, 0x1005);
 pub(crate) const EVENT_TYPE_ID: Tag = Tag::new(0x0000, 0x1002);
 pub(crate) const ACTION_TYPE_ID: Tag = Tag::new(0x0000, 0x1008);
 pub(crate) const AFFECTED_SOP_INSTANCE_UID: Tag = Tag::new(0x0000, 0x1000);
@@ -34,6 +35,10 @@ pub(crate) const C_MOVE_REQUEST: u16 = 0x0021;
 pub(crate) const C_MOVE_RESPONSE: u16 = 0x8021;
 pub(crate) const N_EVENT_REPORT_REQUEST: u16 = 0x0100;
 pub(crate) const N_EVENT_REPORT_RESPONSE: u16 = 0x8100;
+pub(crate) const N_GET_REQUEST: u16 = 0x0110;
+pub(crate) const N_GET_RESPONSE: u16 = 0x8110;
+pub(crate) const N_DELETE_REQUEST: u16 = 0x0150;
+pub(crate) const N_DELETE_RESPONSE: u16 = 0x8150;
 pub(crate) const N_SET_REQUEST: u16 = 0x0120;
 pub(crate) const N_SET_RESPONSE: u16 = 0x8120;
 pub(crate) const N_ACTION_REQUEST: u16 = 0x0130;
@@ -117,6 +122,18 @@ pub(crate) enum Command {
         sop_class: String,
         sop_instance: String,
         has_data: bool,
+    },
+    NGet {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
+        /// The Attribute Identifier List (0000,1005); `None` asks for every attribute.
+        attribute_identifiers: Option<Vec<Tag>>,
+    },
+    NDelete {
+        message_id: u16,
+        sop_class: String,
+        sop_instance: String,
     },
     Unsupported {
         field: u16,
@@ -310,11 +327,7 @@ pub(crate) fn find_response(
     let _ = set.set(
         COMMAND_DATA_SET_TYPE,
         Vr::Us,
-        Value::from_u16s(&[if has_data {
-            DATA_SET_PRESENT
-        } else {
-            NO_DATA_SET
-        }]),
+        Value::from_u16s(&[data_set_type(has_data)]),
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
     encode(&set)
@@ -547,11 +560,7 @@ pub(crate) fn n_action_response(
     let _ = set.set(
         COMMAND_DATA_SET_TYPE,
         Vr::Us,
-        Value::from_u16s(&[if has_data {
-            DATA_SET_PRESENT
-        } else {
-            NO_DATA_SET
-        }]),
+        Value::from_u16s(&[data_set_type(has_data)]),
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
     encode(&set)
@@ -591,12 +600,13 @@ pub(crate) fn n_event_report_request(
     encode(&set)
 }
 
-/// Build an N-EVENT-REPORT-RSP command set.
+/// Build an N-EVENT-REPORT-RSP command set. The event reply follows the command if `has_data`.
 pub(crate) fn n_event_report_response(
     sop_class: &str,
     sop_instance: &str,
     message_id: u16,
     status: u16,
+    has_data: bool,
 ) -> Result<Vec<u8>> {
     let mut set = DataSet::new();
     let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
@@ -618,21 +628,20 @@ pub(crate) fn n_event_report_response(
     let _ = set.set(
         COMMAND_DATA_SET_TYPE,
         Vr::Us,
-        Value::from_u16s(&[NO_DATA_SET]),
+        Value::from_u16s(&[data_set_type(has_data)]),
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
     encode(&set)
 }
 
-/// Validate an N-EVENT-REPORT-RSP and return its status.
-pub(crate) fn check_n_event_report_response(command: &[u8], message_id: u16) -> Result<u16> {
-    let response = check_n_response(
+/// Validate an N-EVENT-REPORT-RSP and return its status and whether an event reply follows.
+pub(crate) fn check_n_event_report_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(
         command,
         message_id,
         N_EVENT_REPORT_RESPONSE,
         "N-EVENT-REPORT-RSP",
-    )?;
-    Ok(response.status)
+    )
 }
 
 fn check_n_response(
@@ -711,11 +720,7 @@ pub(crate) fn n_create_response(
     let _ = set.set(
         COMMAND_DATA_SET_TYPE,
         Vr::Us,
-        Value::from_u16s(&[if has_data {
-            DATA_SET_PRESENT
-        } else {
-            NO_DATA_SET
-        }]),
+        Value::from_u16s(&[data_set_type(has_data)]),
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
     encode(&set)
@@ -773,11 +778,7 @@ pub(crate) fn n_set_response(
     let _ = set.set(
         COMMAND_DATA_SET_TYPE,
         Vr::Us,
-        Value::from_u16s(&[if has_data {
-            DATA_SET_PRESENT
-        } else {
-            NO_DATA_SET
-        }]),
+        Value::from_u16s(&[data_set_type(has_data)]),
     );
     let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
     encode(&set)
@@ -786,6 +787,164 @@ pub(crate) fn n_set_response(
 /// Validate an N-SET-RSP and return its status and whether a data set follows.
 pub(crate) fn check_n_set_response(command: &[u8], message_id: u16) -> Result<Response> {
     check_n_response(command, message_id, N_SET_RESPONSE, "N-SET-RSP")
+}
+
+/// Build an N-GET-RQ command set; no data set follows the command.
+pub(crate) fn n_get_request(
+    sop_class: &str,
+    sop_instance: &str,
+    attribute_identifiers: Option<&[Tag]>,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(REQUESTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        REQUESTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    if let Some(identifiers) = attribute_identifiers {
+        let mut values = Vec::with_capacity(identifiers.len() * 2);
+        for identifier in identifiers {
+            values.extend([identifier.group(), identifier.element()]);
+        }
+        let _ = set.set(ATTRIBUTE_IDENTIFIER_LIST, Vr::Ul, Value::from_u16s(&values));
+    }
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_GET_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    encode(&set)
+}
+
+/// Build an N-GET-RSP command set. The attribute list follows the command if `has_data`.
+pub(crate) fn n_get_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+    has_data: bool,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_GET_RESPONSE]));
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[data_set_type(has_data)]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-GET-RSP and return its status and whether a data set follows.
+pub(crate) fn check_n_get_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(command, message_id, N_GET_RESPONSE, "N-GET-RSP")
+}
+
+/// Build an N-DELETE-RQ command set; no data set follows the command.
+pub(crate) fn n_delete_request(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(REQUESTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        REQUESTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(COMMAND_FIELD, Vr::Us, Value::from_u16s(&[N_DELETE_REQUEST]));
+    let _ = set.set(MESSAGE_ID, Vr::Us, Value::from_u16s(&[message_id]));
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    encode(&set)
+}
+
+/// Build an N-DELETE-RSP command set.
+pub(crate) fn n_delete_response(
+    sop_class: &str,
+    sop_instance: &str,
+    message_id: u16,
+    status: u16,
+) -> Result<Vec<u8>> {
+    let mut set = DataSet::new();
+    let _ = set.set(AFFECTED_SOP_CLASS_UID, Vr::Ui, Value::from_str(sop_class));
+    let _ = set.set(
+        AFFECTED_SOP_INSTANCE_UID,
+        Vr::Ui,
+        Value::from_str(sop_instance),
+    );
+    let _ = set.set(
+        COMMAND_FIELD,
+        Vr::Us,
+        Value::from_u16s(&[N_DELETE_RESPONSE]),
+    );
+    let _ = set.set(
+        MESSAGE_ID_BEING_RESPONDED_TO,
+        Vr::Us,
+        Value::from_u16s(&[message_id]),
+    );
+    let _ = set.set(
+        COMMAND_DATA_SET_TYPE,
+        Vr::Us,
+        Value::from_u16s(&[NO_DATA_SET]),
+    );
+    let _ = set.set(STATUS, Vr::Us, Value::from_u16s(&[status]));
+    encode(&set)
+}
+
+/// Validate an N-DELETE-RSP and return its status; a data set never follows the command.
+pub(crate) fn check_n_delete_response(command: &[u8], message_id: u16) -> Result<Response> {
+    check_n_response(command, message_id, N_DELETE_RESPONSE, "N-DELETE-RSP")
+}
+
+/// The (0000,0800) value for a command set that is or is not followed by a data set.
+fn data_set_type(has_data: bool) -> u16 {
+    if has_data {
+        DATA_SET_PRESENT
+    } else {
+        NO_DATA_SET
+    }
+}
+
+fn parse_attribute_identifiers(set: &DataSet) -> Result<Option<Vec<Tag>>> {
+    // Command sets are always explicit VR little endian (PS3.7 6.3), and the Attribute
+    // Identifier List uses VR UL, so each tag is four little-endian bytes.
+    let Some(element) = set.get(ATTRIBUTE_IDENTIFIER_LIST) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        element
+            .raw_value()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| {
+                Tag::new(
+                    u16::from_le_bytes([bytes[0], bytes[1]]),
+                    u16::from_le_bytes([bytes[2], bytes[3]]),
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// The command field of a command set, without parsing the rest.
@@ -852,6 +1011,17 @@ pub(crate) fn parse_command(command: &[u8]) -> Result<Command> {
             sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
             sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
             has_data: set.u16(COMMAND_DATA_SET_TYPE)? == DATA_SET_PRESENT,
+        }),
+        N_GET_REQUEST => Ok(Command::NGet {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
+            attribute_identifiers: parse_attribute_identifiers(&set)?,
+        }),
+        N_DELETE_REQUEST => Ok(Command::NDelete {
+            message_id: set.u16(MESSAGE_ID)?,
+            sop_class: set.string(REQUESTED_SOP_CLASS_UID)?.into_owned(),
+            sop_instance: set.string(REQUESTED_SOP_INSTANCE_UID)?.into_owned(),
         }),
         C_FIND_REQUEST => Ok(Command::Find {
             message_id: set.u16(MESSAGE_ID)?,
@@ -1024,9 +1194,11 @@ mod tests {
         }
 
         let response =
-            n_event_report_response("1.2.3", "2.25.1", 9, STATUS_SUCCESS).expect("response");
+            n_event_report_response("1.2.3", "2.25.1", 9, STATUS_SUCCESS, false).expect("response");
         assert_eq!(
-            check_n_event_report_response(&response, 9).expect("check"),
+            check_n_event_report_response(&response, 9)
+                .expect("check")
+                .status,
             STATUS_SUCCESS
         );
     }
@@ -1034,7 +1206,7 @@ mod tests {
     #[test]
     fn wrong_n_responses_are_rejected() {
         let response =
-            n_event_report_response("1.2.3", "2.25.1", 8, STATUS_SUCCESS).expect("response");
+            n_event_report_response("1.2.3", "2.25.1", 8, STATUS_SUCCESS, false).expect("response");
         assert!(matches!(
             check_n_action_response(&response, 9),
             Err(Error::Dimse(_))
@@ -1077,6 +1249,76 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_n_get_request_carries_the_attribute_identifier_list() {
+        let command = n_get_request(
+            "1.2.3",
+            "2.25.1",
+            Some(&[Tag::new(0x0008, 0x0050), Tag::new(0x0008, 0x0060)]),
+            7,
+        )
+        .expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NGet {
+                message_id,
+                sop_class,
+                sop_instance,
+                attribute_identifiers,
+            } => {
+                assert_eq!(message_id, 7);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "2.25.1");
+                assert_eq!(
+                    attribute_identifiers,
+                    Some(vec![Tag::new(0x0008, 0x0050), Tag::new(0x0008, 0x0060)])
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_n_get_request_without_identifiers_asks_for_all_attributes() {
+        let command = n_get_request("1.2.3", "2.25.1", None, 7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NGet {
+                attribute_identifiers,
+                ..
+            } => assert_eq!(attribute_identifiers, None),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_n_delete_request_round_trips() {
+        let command = n_delete_request("1.2.3", "2.25.1", 7).expect("request");
+        match parse_command(&command).expect("parse") {
+            Command::NDelete {
+                message_id,
+                sop_class,
+                sop_instance,
+            } => {
+                assert_eq!(message_id, 7);
+                assert_eq!(sop_class, "1.2.3");
+                assert_eq!(sop_instance, "2.25.1");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn n_get_responses_say_whether_an_attribute_list_follows() {
+        let with_data =
+            n_get_response("1.2.3", "2.25.1", 7, STATUS_SUCCESS, true).expect("response");
+        assert!(check_n_get_response(&with_data, 7).expect("check").has_data);
+
+        let without =
+            n_get_response("1.2.3", "2.25.1", 7, STATUS_WARNING, false).expect("response");
+        let response = check_n_get_response(&without, 7).expect("check");
+        assert_eq!(response.status, STATUS_WARNING);
+        assert!(!response.has_data);
     }
 
     #[test]

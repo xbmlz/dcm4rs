@@ -227,8 +227,9 @@ See [data/README.md](data/README.md) for the source files.
 ## Networking
 
 The `dcm4rs-net` package implements the DICOM upper layer, the Verification service (C-ECHO),
-C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT) and
-the Modality Performed Procedure Step SOP Class (N-CREATE / N-SET), as both requestor and provider.
+C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model (N-ACTION / N-EVENT-REPORT),
+the Modality Performed Procedure Step SOP Class (N-CREATE / N-SET), N-GET and N-DELETE, as both
+requestor and provider.
 Associations can also negotiate the encapsulated transfer syntaxes this crate can produce — RLE
 Lossless, JPEG Baseline, JPEG-LS Lossless, JPEG 2000 Lossless and JPEG XL Lossless — and a data
 set with native Pixel Data is compressed to the negotiated syntax on the way out. Two transports
@@ -299,7 +300,10 @@ roles (`ContextProposal::new_with_roles(id, STORAGE_COMMITMENT_PUSH_MODEL, &[...
 and the provider grants the requestor SCP role from `ScpHandler::supports_scu_role`. MPPS goes
 through `ScpHandler::n_create` and `ScpHandler::n_set`: `Scu::n_create` sends the N-CREATE and
 returns the status and the attribute list the provider may return, and `Scu::n_set` sends the
-modifications, e.g. the performed procedure step end and `COMPLETED` status. The package stays
+modifications, e.g. the performed procedure step end and `COMPLETED` status. N-GET, N-DELETE and
+the other N-services go through `ScpHandler::n_get`, `n_delete`, `n_event_report` and `n_action`,
+with `Scu::n_get`, `n_delete`, `n_event_report` and `n_action` on the requestor side; N-GET may
+name the attributes to read in the Attribute Identifier List (0000,1005). The package stays
 `publish = false`.
 
 ## Contributing
@@ -353,7 +357,8 @@ JPEG, JPEG-LS, JPEG 2000 and JPEG XL encoding, and RLE / JPEG Lossless / 8-bit a
 JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
-C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model and MPPS, as both requestor and provider.
+C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model, MPPS, N-GET and N-DELETE, as both
+requestor and provider.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

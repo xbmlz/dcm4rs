@@ -5,16 +5,16 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
 use dcm4rs::uid::generate_uid;
-use dcm4rs::DataSet;
+use dcm4rs::{DataSet, Tag};
 
 use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
 use crate::pdu::{read_pdu, write_pdu, Pdu, Pdv};
 use crate::protocol::{
     self, AcceptedContext, ContextProposal, FindRequest, GetRequest, GetResult, MoveRequest,
-    MoveResult, NCreateRequest, NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig,
-    StorageCommitmentItem, StorageCommitmentRequest, StorageCommitmentResult, StoreRequest,
-    StoreResponse,
+    MoveResult, NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest,
+    NResponse, NSetRequest, ScpConfig, ScpHandler, ScuConfig, StorageCommitmentItem,
+    StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
 };
 
 /// A DIMSE requestor for Verification, C-STORE, C-FIND, C-GET and C-MOVE.
@@ -373,6 +373,7 @@ impl Scu {
                     &sop_instance,
                     report_message_id,
                     dimse::STATUS_SUCCESS,
+                    false,
                 )?;
                 self.send_command(context_id, &response)?;
                 protocol::parse_storage_commitment_report(&dataset, event_type)
@@ -396,18 +397,12 @@ impl Scu {
         let command = dimse::n_create_request(sop_class, sop_instance, message_id)?;
         self.send_command(context_id, &command)?;
         self.send_data(context_id, &dataset_bytes)?;
-        let command = self.read_command(context_id)?;
-        let response = dimse::check_n_create_response(&command, message_id)?;
-        let dataset = if response.has_data {
-            let data = self.read_data(context_id)?;
-            Some(DataSet::read(&data, transfer_syntax)?)
-        } else {
-            None
-        };
-        Ok(NResponse {
-            status: response.status,
-            dataset,
-        })
+        self.read_n_response(
+            context_id,
+            transfer_syntax,
+            message_id,
+            dimse::check_n_create_response,
+        )
     }
 
     /// Send N-SET-RQ and wait for the N-SET-RSP.
@@ -423,8 +418,120 @@ impl Scu {
         let command = dimse::n_set_request(sop_class, sop_instance, message_id)?;
         self.send_command(context_id, &command)?;
         self.send_data(context_id, &dataset_bytes)?;
+        self.read_n_response(
+            context_id,
+            transfer_syntax,
+            message_id,
+            dimse::check_n_set_response,
+        )
+    }
+
+    /// Send N-GET-RQ and wait for the N-GET-RSP.
+    ///
+    /// `attribute_identifiers` names the attributes to read; `None` asks for all of them.
+    pub fn n_get(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        attribute_identifiers: Option<&[Tag]>,
+    ) -> Result<NResponse> {
+        let (context_id, transfer_syntax) = self.service_context(sop_class)?;
+        let message_id = self.next_message_id();
+        let command =
+            dimse::n_get_request(sop_class, sop_instance, attribute_identifiers, message_id)?;
+        self.send_command(context_id, &command)?;
+        self.read_n_response(
+            context_id,
+            transfer_syntax,
+            message_id,
+            dimse::check_n_get_response,
+        )
+    }
+
+    /// Send N-DELETE-RQ and wait for the N-DELETE-RSP, returning its status.
+    pub fn n_delete(&mut self, sop_class: &str, sop_instance: &str) -> Result<u16> {
+        let (context_id, transfer_syntax) = self.service_context(sop_class)?;
+        let message_id = self.next_message_id();
+        let command = dimse::n_delete_request(sop_class, sop_instance, message_id)?;
+        self.send_command(context_id, &command)?;
+        Ok(self
+            .read_n_response(
+                context_id,
+                transfer_syntax,
+                message_id,
+                dimse::check_n_delete_response,
+            )?
+            .status)
+    }
+
+    /// Send N-ACTION-RQ and wait for the N-ACTION-RSP.
+    pub fn n_action(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        action_type: u16,
+        dataset: &DataSet,
+    ) -> Result<NResponse> {
+        let (context_id, transfer_syntax) = self.service_context(sop_class)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
+        let message_id = self.next_message_id();
+        let command = dimse::n_action_request(sop_class, sop_instance, action_type, message_id)?;
+        self.send_command(context_id, &command)?;
+        self.send_data(context_id, &dataset_bytes)?;
+        self.read_n_response(
+            context_id,
+            transfer_syntax,
+            message_id,
+            dimse::check_n_action_response,
+        )
+    }
+
+    /// Send N-EVENT-REPORT-RQ and wait for the N-EVENT-REPORT-RSP.
+    ///
+    /// The association must grant the SCP role for `sop_class`: an event report travels from the
+    /// SCP to the SCU.
+    pub fn n_event_report(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        event_type: u16,
+        dataset: &DataSet,
+    ) -> Result<NResponse> {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        if !context.scp_role {
+            return Err(Error::Dimse(format!(
+                "the peer did not grant the SCP role for the {sop_class} context"
+            )));
+        }
+        let context_id = context.id;
+        let transfer_syntax = protocol::parse_transfer_syntax(&context.transfer_syntax)?;
+        let dataset_bytes = protocol::encode_dataset(dataset, transfer_syntax)?;
+        let message_id = self.next_message_id();
+        let command =
+            dimse::n_event_report_request(sop_class, sop_instance, event_type, message_id)?;
+        self.send_command(context_id, &command)?;
+        self.send_data(context_id, &dataset_bytes)?;
+        self.read_n_response(
+            context_id,
+            transfer_syntax,
+            message_id,
+            dimse::check_n_event_report_response,
+        )
+    }
+
+    fn read_n_response(
+        &mut self,
+        context_id: u8,
+        transfer_syntax: dcm4rs::TransferSyntax,
+        message_id: u16,
+        check: fn(&[u8], u16) -> Result<dimse::Response>,
+    ) -> Result<NResponse> {
         let command = self.read_command(context_id)?;
-        let response = dimse::check_n_set_response(&command, message_id)?;
+        let response = check(&command, message_id)?;
         let dataset = if response.has_data {
             let data = self.read_data(context_id)?;
             Some(DataSet::read(&data, transfer_syntax)?)
@@ -826,21 +933,9 @@ fn serve_commands(
                         action_type,
                         has_data,
                     } => {
-                        if sop_class != protocol::STORAGE_COMMITMENT_PUSH_MODEL
-                            || action_type != dimse::ACTION_TYPE_STORAGE_COMMITMENT_REQUEST
+                        if sop_class == protocol::STORAGE_COMMITMENT_PUSH_MODEL
+                            && action_type == dimse::ACTION_TYPE_STORAGE_COMMITMENT_REQUEST
                         {
-                            if has_data {
-                                let _ = read_data(stream)?;
-                            }
-                            let response = dimse::n_action_response(
-                                &sop_class,
-                                &sop_instance,
-                                message_id,
-                                dimse::STATUS_CANNOT_UNDERSTAND,
-                                false,
-                            )?;
-                            send_command(stream, context_id, &response, config.max_pdu_length)?;
-                        } else {
                             handle_storage_commitment(
                                 stream,
                                 config,
@@ -855,27 +950,44 @@ fn serve_commands(
                                 },
                                 &mut next_message_id,
                             )?;
+                        } else {
+                            handle_n_request(
+                                stream,
+                                config,
+                                handler,
+                                accepted,
+                                NRequest {
+                                    context_id,
+                                    message_id,
+                                    sop_class: &sop_class,
+                                    sop_instance: &sop_instance,
+                                    has_data,
+                                    kind: NRequestKind::Action(action_type),
+                                },
+                            )?;
                         }
                     }
                     Command::NEventReport {
                         message_id,
                         sop_class,
                         sop_instance,
+                        event_type,
                         has_data,
-                        ..
                     } => {
-                        // The requestor handles a Storage Commitment event report inline; a
-                        // provider does not accept one.
-                        if has_data {
-                            let _ = read_data(stream)?;
-                        }
-                        let response = dimse::n_event_report_response(
-                            &sop_class,
-                            &sop_instance,
-                            message_id,
-                            dimse::STATUS_CANNOT_UNDERSTAND,
+                        handle_n_request(
+                            stream,
+                            config,
+                            handler,
+                            accepted,
+                            NRequest {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                sop_instance: &sop_instance,
+                                has_data,
+                                kind: NRequestKind::EventReport(event_type),
+                            },
                         )?;
-                        send_command(stream, context_id, &response, config.max_pdu_length)?;
                     }
                     Command::NCreate {
                         message_id,
@@ -883,19 +995,19 @@ fn serve_commands(
                         sop_instance,
                         has_data,
                     } => {
-                        handle_n_service(
+                        handle_n_request(
                             stream,
                             config,
                             handler,
                             accepted,
-                            NServiceAction {
+                            NRequest {
                                 context_id,
                                 message_id,
                                 sop_class: &sop_class,
                                 sop_instance: &sop_instance,
                                 has_data,
+                                kind: NRequestKind::Create,
                             },
-                            true,
                         )?;
                     }
                     Command::NSet {
@@ -904,19 +1016,60 @@ fn serve_commands(
                         sop_instance,
                         has_data,
                     } => {
-                        handle_n_service(
+                        handle_n_request(
                             stream,
                             config,
                             handler,
                             accepted,
-                            NServiceAction {
+                            NRequest {
                                 context_id,
                                 message_id,
                                 sop_class: &sop_class,
                                 sop_instance: &sop_instance,
                                 has_data,
+                                kind: NRequestKind::Set,
                             },
-                            false,
+                        )?;
+                    }
+                    Command::NGet {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        attribute_identifiers,
+                    } => {
+                        handle_n_request(
+                            stream,
+                            config,
+                            handler,
+                            accepted,
+                            NRequest {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                sop_instance: &sop_instance,
+                                has_data: false,
+                                kind: NRequestKind::Get(attribute_identifiers),
+                            },
+                        )?;
+                    }
+                    Command::NDelete {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                    } => {
+                        handle_n_request(
+                            stream,
+                            config,
+                            handler,
+                            accepted,
+                            NRequest {
+                                context_id,
+                                message_id,
+                                sop_class: &sop_class,
+                                sop_instance: &sop_instance,
+                                has_data: false,
+                                kind: NRequestKind::Delete,
+                            },
                         )?;
                     }
                     Command::Unsupported { field } => {
@@ -1422,6 +1575,7 @@ fn read_n_event_report_response(
                 )));
             }
             dimse::check_n_event_report_response(&command, message_id)
+                .map(|response| response.status)
         }
         Pdu::ReleaseRequest => {
             let _ = write_pdu(stream, &Pdu::ReleaseResponse);
@@ -1438,46 +1592,59 @@ fn read_n_event_report_response(
     }
 }
 
-struct NServiceAction<'a> {
+/// Which N-service a request asks for, alongside the fields all of them share.
+enum NRequestKind {
+    Create,
+    Set,
+    Get(Option<Vec<Tag>>),
+    Delete,
+    EventReport(u16),
+    Action(u16),
+}
+
+struct NRequest<'a> {
     context_id: u8,
     message_id: u16,
     sop_class: &'a str,
     sop_instance: &'a str,
     has_data: bool,
+    kind: NRequestKind,
 }
 
-fn handle_n_service(
+fn request_data(stream: &mut TcpStream, has_data: bool) -> Result<Vec<u8>> {
+    if has_data {
+        read_data(stream)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn handle_n_request(
     stream: &mut TcpStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
-    action: NServiceAction<'_>,
-    create: bool,
+    request: NRequest<'_>,
 ) -> Result<()> {
-    let NServiceAction {
+    let NRequest {
         context_id,
         message_id,
         sop_class,
         sop_instance,
         has_data,
-    } = action;
-    let data = if has_data {
-        read_data(stream)?
-    } else {
-        Vec::new()
-    };
-    let (status, response) = match n_service_result(
+        kind,
+    } = request;
+    let data = request_data(stream, has_data)?;
+    let (status, response) = n_service_result(
         handler,
         accepted,
         context_id,
         sop_class,
         sop_instance,
         &data,
-        create,
-    ) {
-        Ok((status, dataset)) => (status, dataset),
-        Err(status) => (status, None),
-    };
+        &kind,
+    )
+    .unwrap_or_else(|status| (status, None));
     let context = accepted.iter().find(|context| context.id == context_id);
     let transfer_syntax =
         context.and_then(|context| protocol::parse_transfer_syntax(&context.transfer_syntax).ok());
@@ -1485,22 +1652,26 @@ fn handle_n_service(
         (Some(dataset), Some(syntax)) => Some(protocol::encode_dataset(dataset, syntax)?),
         _ => None,
     };
-    let command = if create {
-        dimse::n_create_response(
-            sop_class,
-            sop_instance,
-            message_id,
-            status,
-            response_bytes.is_some(),
-        )?
-    } else {
-        dimse::n_set_response(
-            sop_class,
-            sop_instance,
-            message_id,
-            status,
-            response_bytes.is_some(),
-        )?
+    let has_data = response_bytes.is_some();
+    let command = match kind {
+        NRequestKind::Create => {
+            dimse::n_create_response(sop_class, sop_instance, message_id, status, has_data)?
+        }
+        NRequestKind::Set => {
+            dimse::n_set_response(sop_class, sop_instance, message_id, status, has_data)?
+        }
+        NRequestKind::Get(_) => {
+            dimse::n_get_response(sop_class, sop_instance, message_id, status, has_data)?
+        }
+        NRequestKind::Delete => {
+            dimse::n_delete_response(sop_class, sop_instance, message_id, status)?
+        }
+        NRequestKind::EventReport(_) => {
+            dimse::n_event_report_response(sop_class, sop_instance, message_id, status, has_data)?
+        }
+        NRequestKind::Action(_) => {
+            dimse::n_action_response(sop_class, sop_instance, message_id, status, has_data)?
+        }
     };
     send_command(stream, context_id, &command, config.max_pdu_length)?;
     if let Some(bytes) = response_bytes {
@@ -1516,7 +1687,7 @@ fn n_service_result(
     sop_class: &str,
     sop_instance: &str,
     data: &[u8],
-    create: bool,
+    kind: &NRequestKind,
 ) -> std::result::Result<(u16, Option<DataSet>), u16> {
     let context = accepted
         .iter()
@@ -1529,18 +1700,43 @@ fn n_service_result(
         .map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
     let dataset =
         DataSet::read(data, transfer_syntax).map_err(|_| dimse::STATUS_CANNOT_UNDERSTAND)?;
-    let response = if create {
-        handler.n_create(NCreateRequest {
+    let response = match kind {
+        NRequestKind::Create => handler.n_create(NCreateRequest {
             sop_class,
             sop_instance,
             dataset: &dataset,
-        })
-    } else {
-        handler.n_set(NSetRequest {
+        }),
+        NRequestKind::Set => handler.n_set(NSetRequest {
             sop_class,
             sop_instance,
             dataset: &dataset,
-        })
+        }),
+        NRequestKind::Get(identifiers) => handler.n_get(NGetRequest {
+            sop_class,
+            sop_instance,
+            attribute_identifiers: identifiers.as_deref(),
+        }),
+        NRequestKind::Delete => handler
+            .n_delete(NDeleteRequest {
+                sop_class,
+                sop_instance,
+            })
+            .map(|status| NResponse {
+                status,
+                dataset: None,
+            }),
+        NRequestKind::EventReport(event_type) => handler.n_event_report(NEventReportRequest {
+            sop_class,
+            sop_instance,
+            event_type: *event_type,
+            dataset: &dataset,
+        }),
+        NRequestKind::Action(action_type) => handler.n_action(NActionRequest {
+            sop_class,
+            sop_instance,
+            action_type: *action_type,
+            dataset: &dataset,
+        }),
     };
     match response {
         Ok(response) => Ok((response.status, response.dataset)),
