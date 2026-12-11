@@ -117,7 +117,9 @@ impl Scu {
 
     /// Send C-FIND-RQ and invoke `on_response` for each pending response.
     ///
-    /// Returns the final status. `on_response` can stop the query by returning an error.
+    /// Returns the final status. Returning an error from `on_response` stops delivering further
+    /// responses; the rest are drained so the association stays usable, and the error is returned
+    /// in place of the final status.
     pub fn find<F>(&mut self, sop_class: &str, query: &DataSet, mut on_response: F) -> Result<u16>
     where
         F: FnMut(&DataSet) -> Result<()>,
@@ -136,15 +138,23 @@ impl Scu {
         self.send_command(context_id, &command)?;
         self.send_data(context_id, &query_bytes)?;
 
+        let mut callback_error = None;
         loop {
             let command = self.read_command(context_id)?;
             let response = dimse::parse_response(&command)?;
             if response.has_data {
                 let data = self.read_data(context_id)?;
                 let dataset = DataSet::read(&data, transfer_syntax)?;
-                on_response(&dataset)?;
+                if callback_error.is_none() {
+                    if let Err(error) = on_response(&dataset) {
+                        callback_error = Some(error);
+                    }
+                }
             }
             if !dimse::is_pending(response.status) {
+                if let Some(error) = callback_error {
+                    return Err(error);
+                }
                 return Ok(response.status);
             }
         }
