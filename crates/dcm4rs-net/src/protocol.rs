@@ -28,6 +28,9 @@ pub(crate) const REASON_APPLICATION_CONTEXT_NOT_SUPPORTED: u8 = 7;
 /// The Storage Commitment Push Model SOP Class (`1.2.840.10008.5.1.4.1.1.20.1`).
 pub const STORAGE_COMMITMENT_PUSH_MODEL: &str = "1.2.840.10008.5.1.4.1.1.20.1";
 
+/// The Modality Performed Procedure Step SOP Class (`1.2.840.10008.3.1.2.3.3`).
+pub const MPPS_SOP_CLASS: &str = "1.2.840.10008.3.1.2.3.3";
+
 /// Configuration for a Verification requestor.
 #[derive(Clone, Debug)]
 pub struct ScuConfig {
@@ -271,6 +274,44 @@ pub struct StorageCommitmentResult {
     pub failed: Vec<StorageCommitmentFailure>,
 }
 
+/// An N-CREATE request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct NCreateRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance UID to create.
+    pub sop_instance: &'a str,
+    /// The parsed attribute list.
+    pub dataset: &'a DataSet,
+}
+
+/// An N-SET request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct NSetRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// The SOP Instance UID to modify.
+    pub sop_instance: &'a str,
+    /// The parsed modification list.
+    pub dataset: &'a DataSet,
+}
+
+/// The status and optional attribute list of an N-service response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NResponse {
+    /// DIMSE status (PS3.7 C.4); `0x0000` is success.
+    pub status: u16,
+    /// The attribute list to send with the response, if any.
+    pub dataset: Option<DataSet>,
+}
+
+impl NResponse {
+    /// Whether the status is success.
+    pub fn is_success(&self) -> bool {
+        self.status == dimse::STATUS_SUCCESS
+    }
+}
+
 /// The status a [`ScpHandler`] returns for a C-STORE request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreResponse {
@@ -345,6 +386,18 @@ pub trait ScpHandler: Send + Sync {
     ) -> Result<Vec<StorageCommitmentFailure>> {
         let _ = request;
         Ok(Vec::new())
+    }
+
+    /// Handle an N-CREATE request. The default rejects it.
+    fn n_create(&self, request: NCreateRequest<'_>) -> Result<NResponse> {
+        let _ = request;
+        Err(Error::Dimse("N-CREATE is not supported".to_owned()))
+    }
+
+    /// Handle an N-SET request. The default rejects it.
+    fn n_set(&self, request: NSetRequest<'_>) -> Result<NResponse> {
+        let _ = request;
+        Err(Error::Dimse("N-SET is not supported".to_owned()))
     }
 }
 
