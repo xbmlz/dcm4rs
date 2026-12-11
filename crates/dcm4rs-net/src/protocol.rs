@@ -1,4 +1,4 @@
-//! Transport-independent association negotiation and Verification helpers.
+//! Transport-independent association negotiation, Verification and C-STORE helpers.
 
 use std::time::Duration;
 
@@ -44,7 +44,7 @@ impl Default for ScuConfig {
     }
 }
 
-/// Configuration for a Verification provider.
+/// Configuration for a DIMSE provider.
 #[derive(Clone, Debug)]
 pub struct ScpConfig {
     /// Socket read and write timeout; `None` waits forever.
@@ -62,21 +62,134 @@ impl Default for ScpConfig {
     }
 }
 
-/// Build the A-ASSOCIATE-RQ for the Verification context.
-pub(crate) fn associate_request(config: &ScuConfig) -> Pdu {
+/// A presentation context proposed by a requestor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextProposal {
+    /// Identifier within the association; odd values are conventional for proposals.
+    pub id: u8,
+    /// Abstract syntax (SOP Class UID).
+    pub abstract_syntax: String,
+    /// Transfer syntaxes the requestor accepts, in preference order.
+    pub transfer_syntaxes: Vec<String>,
+}
+
+impl ContextProposal {
+    /// Build a proposal from string literals.
+    pub fn new(id: u8, abstract_syntax: impl Into<String>, transfer_syntaxes: &[&str]) -> Self {
+        Self {
+            id,
+            abstract_syntax: abstract_syntax.into(),
+            transfer_syntaxes: transfer_syntaxes
+                .iter()
+                .map(|syntax| (*syntax).to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// A presentation context accepted by the peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedContext {
+    /// Identifier assigned in the association.
+    pub id: u8,
+    /// Abstract syntax (SOP Class UID).
+    pub abstract_syntax: String,
+    /// Transfer syntax the peer accepted.
+    pub transfer_syntax: String,
+}
+
+/// A C-STORE request delivered to a [`ScpHandler`].
+#[derive(Clone, Copy, Debug)]
+pub struct StoreRequest<'a> {
+    /// SOP Class UID from the command set.
+    pub sop_class: &'a str,
+    /// SOP Instance UID from the command set.
+    pub sop_instance: &'a str,
+    /// Transfer syntax negotiated for the presentation context.
+    pub transfer_syntax: &'a str,
+    /// The encoded data set, in `transfer_syntax`.
+    pub data: &'a [u8],
+}
+
+/// The status a [`ScpHandler`] returns for a C-STORE request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreResponse {
+    /// DIMSE status (PS3.7 C.4); `0x0000` is success.
+    pub status: u16,
+}
+
+impl StoreResponse {
+    /// A successful response (`0x0000`).
+    pub fn success() -> Self {
+        Self {
+            status: dimse::STATUS_SUCCESS,
+        }
+    }
+
+    /// A failure response with an explicit status.
+    pub fn failure(status: u16) -> Self {
+        Self { status }
+    }
+
+    /// Whether the status is success.
+    pub fn is_success(&self) -> bool {
+        self.status == dimse::STATUS_SUCCESS
+    }
+}
+
+/// The services a provider accepts and handles on an association.
+pub trait ScpHandler: Send + Sync {
+    /// Whether this abstract syntax is supported at all.
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool;
+
+    /// Whether this abstract syntax is supported with this transfer syntax.
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool;
+
+    /// Handle a C-STORE request. The default reports that C-STORE is unsupported.
+    fn store(&self, request: StoreRequest<'_>) -> Result<StoreResponse> {
+        let _ = request;
+        Err(Error::Dimse("C-STORE is not supported".to_owned()))
+    }
+}
+
+impl ScpHandler for () {
+    fn supports_abstract(&self, abstract_syntax: &str) -> bool {
+        abstract_syntax == dimse::VERIFICATION_SOP_CLASS
+    }
+
+    fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
+        self.supports_abstract(abstract_syntax)
+            && SUPPORTED_TRANSFER_SYNTAXES.contains(&transfer_syntax)
+    }
+}
+
+/// The default Verification presentation context.
+pub(crate) fn verification_context() -> ContextProposal {
+    ContextProposal::new(
+        CONTEXT_ID,
+        dimse::VERIFICATION_SOP_CLASS,
+        &SUPPORTED_TRANSFER_SYNTAXES,
+    )
+}
+
+/// Build the A-ASSOCIATE-RQ for a set of presentation contexts.
+pub(crate) fn associate_request_with_contexts(
+    config: &ScuConfig,
+    contexts: &[ContextProposal],
+) -> Pdu {
     Pdu::AssociateRequest(Associate {
         called_ae: config.called_ae.clone(),
         calling_ae: config.calling_ae.clone(),
         application_context: APPLICATION_CONTEXT.to_owned(),
-        presentation_contexts: vec![PresentationContext {
-            id: CONTEXT_ID,
-            abstract_syntax: dimse::VERIFICATION_SOP_CLASS.to_owned(),
-            transfer_syntaxes: SUPPORTED_TRANSFER_SYNTAXES
-                .iter()
-                .map(|syntax| (*syntax).to_owned())
-                .collect(),
-            result: 0,
-        }],
+        presentation_contexts: contexts
+            .iter()
+            .map(|context| PresentationContext {
+                id: context.id,
+                abstract_syntax: context.abstract_syntax.clone(),
+                transfer_syntaxes: context.transfer_syntaxes.clone(),
+                result: 0,
+            })
+            .collect(),
         max_pdu_length: MAX_PDU_LENGTH,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
@@ -84,32 +197,51 @@ pub(crate) fn associate_request(config: &ScuConfig) -> Pdu {
 }
 
 /// Answer an A-ASSOCIATE-RQ with an accept or a reject.
-pub(crate) fn accept_association(request: &Associate, config: &ScpConfig) -> Pdu {
+///
+/// The returned contexts are the ones the handler accepted, which the provider then uses to
+/// interpret P-DATA-TF PDVs.
+pub(crate) fn accept_association(
+    request: &Associate,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+) -> (Pdu, Vec<AcceptedContext>) {
     if request.application_context != APPLICATION_CONTEXT {
-        return Pdu::AssociateReject {
-            result: REJECTED_PERMANENT,
-            source: SOURCE_UL_SERVICE_USER,
-            reason: REASON_APPLICATION_CONTEXT_NOT_SUPPORTED,
-        };
+        return (
+            Pdu::AssociateReject {
+                result: REJECTED_PERMANENT,
+                source: SOURCE_UL_SERVICE_USER,
+                reason: REASON_APPLICATION_CONTEXT_NOT_SUPPORTED,
+            },
+            Vec::new(),
+        );
     }
 
     let mut contexts = Vec::new();
+    let mut accepted_contexts = Vec::new();
     for proposed in &request.presentation_contexts {
-        let accepted_transfer_syntax = if proposed.abstract_syntax == dimse::VERIFICATION_SOP_CLASS
-        {
+        let abstract_supported = handler.supports_abstract(&proposed.abstract_syntax);
+        let accepted_transfer_syntax = if abstract_supported {
             proposed
                 .transfer_syntaxes
                 .iter()
-                .find(|syntax| SUPPORTED_TRANSFER_SYNTAXES.contains(&syntax.as_str()))
+                .find(|syntax| {
+                    SUPPORTED_TRANSFER_SYNTAXES.contains(&syntax.as_str())
+                        && handler.supports(&proposed.abstract_syntax, syntax)
+                })
                 .cloned()
         } else {
             None
         };
         let (result, transfer_syntaxes) = match accepted_transfer_syntax {
-            Some(syntax) => (CONTEXT_ACCEPTED, vec![syntax]),
-            None if proposed.abstract_syntax != dimse::VERIFICATION_SOP_CLASS => {
-                (CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED, Vec::new())
+            Some(syntax) => {
+                accepted_contexts.push(AcceptedContext {
+                    id: proposed.id,
+                    abstract_syntax: proposed.abstract_syntax.clone(),
+                    transfer_syntax: syntax.clone(),
+                });
+                (CONTEXT_ACCEPTED, vec![syntax])
             }
+            None if !abstract_supported => (CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED, Vec::new()),
             None => (CONTEXT_TRANSFER_SYNTAXES_NOT_SUPPORTED, Vec::new()),
         };
         contexts.push(PresentationContext {
@@ -120,7 +252,7 @@ pub(crate) fn accept_association(request: &Associate, config: &ScpConfig) -> Pdu
         });
     }
 
-    Pdu::AssociateAccept(Associate {
+    let accept = Pdu::AssociateAccept(Associate {
         called_ae: request.called_ae.clone(),
         calling_ae: request.calling_ae.clone(),
         application_context: APPLICATION_CONTEXT.to_owned(),
@@ -128,44 +260,52 @@ pub(crate) fn accept_association(request: &Associate, config: &ScpConfig) -> Pdu
         max_pdu_length: config.max_pdu_length,
         implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
         implementation_version: IMPLEMENTATION_VERSION.to_owned(),
-    })
+    });
+    (accept, accepted_contexts)
 }
 
-/// What a requestor keeps after the peer answers the association request.
-pub(crate) struct Negotiated {
-    pub(crate) transfer_syntax: String,
-    pub(crate) max_pdu_length: usize,
-}
-
-/// Validate the peer's response and extract the accepted context.
-pub(crate) fn negotiate(pdu: Pdu) -> Result<Negotiated> {
+/// Validate the peer's response and extract every accepted context.
+pub(crate) fn negotiate_contexts(
+    pdu: Pdu,
+    proposals: &[ContextProposal],
+) -> Result<(Vec<AcceptedContext>, usize)> {
     match pdu {
         Pdu::AssociateAccept(accept) => {
-            let context = accept
-                .presentation_contexts
-                .iter()
-                .find(|context| context.id == CONTEXT_ID)
-                .ok_or_else(|| {
-                    Error::Pdu("the accept carries no presentation context".to_owned())
-                })?;
-            if context.result != CONTEXT_ACCEPTED {
-                return Err(Error::Dimse(format!(
-                    "the peer rejected presentation context {CONTEXT_ID} (result {})",
-                    context.result
-                )));
+            let mut contexts = Vec::new();
+            for context in &accept.presentation_contexts {
+                if context.result != CONTEXT_ACCEPTED {
+                    continue;
+                }
+                let proposal = proposals
+                    .iter()
+                    .find(|proposal| proposal.id == context.id)
+                    .ok_or_else(|| {
+                        Error::Pdu(format!(
+                            "the accept names an unknown presentation context {}",
+                            context.id
+                        ))
+                    })?;
+                let transfer_syntax =
+                    context.transfer_syntaxes.first().cloned().ok_or_else(|| {
+                        Error::Pdu("the accepted context names no transfer syntax".to_owned())
+                    })?;
+                contexts.push(AcceptedContext {
+                    id: context.id,
+                    abstract_syntax: proposal.abstract_syntax.clone(),
+                    transfer_syntax,
+                });
             }
-            let transfer_syntax = context.transfer_syntaxes.first().cloned().ok_or_else(|| {
-                Error::Pdu("the accepted context names no transfer syntax".to_owned())
-            })?;
+            if contexts.is_empty() {
+                return Err(Error::Dimse(
+                    "the peer accepted no presentation context".to_owned(),
+                ));
+            }
             let max_pdu_length = if accept.max_pdu_length == 0 {
                 MAX_PDU_LENGTH as usize
             } else {
                 (accept.max_pdu_length as usize).min(MAX_PDU_LENGTH as usize)
             };
-            Ok(Negotiated {
-                transfer_syntax,
-                max_pdu_length,
-            })
+            Ok((contexts, max_pdu_length))
         }
         Pdu::AssociateReject {
             result,
@@ -233,6 +373,32 @@ pub(crate) fn command_pdvs(
     Ok(pdvs)
 }
 
+/// Split a data set into PDVs that each fit one PDU.
+pub(crate) fn data_pdvs(data: &[u8], max_pdu_length: usize, context_id: u8) -> Vec<Pdv> {
+    let chunk = max_pdu_length.saturating_sub(12).max(1);
+    if data.is_empty() {
+        return vec![Pdv {
+            context_id,
+            command: false,
+            last: true,
+            data: Vec::new(),
+        }];
+    }
+    let mut pdvs = Vec::new();
+    let mut offset = 0;
+    while offset < data.len() {
+        let end = (offset + chunk).min(data.len());
+        pdvs.push(Pdv {
+            context_id,
+            command: false,
+            last: end == data.len(),
+            data: data[offset..end].to_vec(),
+        });
+        offset = end;
+    }
+    pdvs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,7 +434,7 @@ mod tests {
             dimse::VERIFICATION_SOP_CLASS,
             &["1.2.840.10008.1.2.1"],
         );
-        match accept_association(&request, &ScpConfig::default()) {
+        match accept_association(&request, &ScpConfig::default(), &()).0 {
             Pdu::AssociateReject {
                 result,
                 source,
@@ -288,7 +454,7 @@ mod tests {
     #[test]
     fn an_unsupported_abstract_syntax_is_not_accepted() {
         let request = request(APPLICATION_CONTEXT, "1.2.3", &["1.2.840.10008.1.2.1"]);
-        match accept_association(&request, &ScpConfig::default()) {
+        match accept_association(&request, &ScpConfig::default(), &()).0 {
             Pdu::AssociateAccept(accept) => {
                 assert_eq!(
                     accept.presentation_contexts[0].result,
@@ -307,7 +473,7 @@ mod tests {
             dimse::VERIFICATION_SOP_CLASS,
             &["1.2.3"],
         );
-        match accept_association(&request, &ScpConfig::default()) {
+        match accept_association(&request, &ScpConfig::default(), &()).0 {
             Pdu::AssociateAccept(accept) => {
                 assert_eq!(
                     accept.presentation_contexts[0].result,
@@ -326,7 +492,7 @@ mod tests {
             dimse::VERIFICATION_SOP_CLASS,
             &["1.2.3", "1.2.840.10008.1.2"],
         );
-        match accept_association(&request, &ScpConfig::default()) {
+        match accept_association(&request, &ScpConfig::default(), &()).0 {
             Pdu::AssociateAccept(accept) => {
                 assert_eq!(accept.presentation_contexts[0].result, CONTEXT_ACCEPTED);
                 assert_eq!(
@@ -345,7 +511,11 @@ mod tests {
             source: 1,
             reason: 2,
         };
-        assert!(matches!(negotiate(rejection), Err(Error::Rejected { .. })));
+        let proposals = [verification_context()];
+        assert!(matches!(
+            negotiate_contexts(rejection, &proposals),
+            Err(Error::Rejected { .. })
+        ));
     }
 
     #[test]
@@ -364,9 +534,11 @@ mod tests {
             implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
             implementation_version: IMPLEMENTATION_VERSION.to_owned(),
         });
-        let negotiated = negotiate(accept).expect("accept");
-        assert_eq!(negotiated.transfer_syntax, "1.2.840.10008.1.2.1");
-        assert_eq!(negotiated.max_pdu_length, 4096);
+        let proposals = [verification_context()];
+        let (contexts, max_pdu_length) = negotiate_contexts(accept, &proposals).expect("accept");
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(contexts[0].transfer_syntax, "1.2.840.10008.1.2.1");
+        assert_eq!(max_pdu_length, 4096);
     }
 
     #[test]
@@ -375,5 +547,69 @@ mod tests {
         assert_eq!(pdvs.len(), 1);
         assert!(pdvs[0].last);
         assert!(pdvs[0].command);
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn data_pdvs_split_and_mark_the_last_fragment() {
+        let pdvs = data_pdvs(&[1, 2, 3, 4, 5], 20, CONTEXT_ID);
+        assert_eq!(pdvs.len(), 1);
+        assert!(!pdvs[0].command);
+        assert!(pdvs[0].last);
+
+        let pdvs = data_pdvs(&[1, 2, 3, 4, 5], 14, CONTEXT_ID);
+        assert_eq!(pdvs.len(), 3);
+        assert!(!pdvs[0].last);
+        assert!(!pdvs[1].last);
+        assert!(pdvs[2].last);
+    }
+
+    #[test]
+    fn empty_data_has_one_last_pdv() {
+        let pdvs = data_pdvs(&[], 20, CONTEXT_ID);
+        assert_eq!(pdvs.len(), 1);
+        assert!(pdvs[0].last);
+        assert!(pdvs[0].data.is_empty());
+    }
+
+    #[test]
+    fn the_default_handler_rejects_store() {
+        let request = StoreRequest {
+            sop_class: "1.2.3",
+            sop_instance: "1.2.3.4",
+            transfer_syntax: SUPPORTED_TRANSFER_SYNTAXES[0],
+            data: &[],
+        };
+        assert!(matches!(
+            ScpHandler::store(&(), request),
+            Err(Error::Dimse(_))
+        ));
+    }
+
+    #[test]
+    fn negotiate_contexts_rejects_an_unknown_context() {
+        let accept = Pdu::AssociateAccept(Associate {
+            called_ae: "DCM4RS_SCP".to_owned(),
+            calling_ae: "DCM4RS_SCU".to_owned(),
+            application_context: APPLICATION_CONTEXT.to_owned(),
+            presentation_contexts: vec![PresentationContext {
+                id: 9,
+                abstract_syntax: String::new(),
+                transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
+                result: CONTEXT_ACCEPTED,
+            }],
+            max_pdu_length: MAX_PDU_LENGTH,
+            implementation_class_uid: IMPLEMENTATION_CLASS_UID.to_owned(),
+            implementation_version: IMPLEMENTATION_VERSION.to_owned(),
+        });
+        let proposals = [verification_context()];
+        assert!(matches!(
+            negotiate_contexts(accept, &proposals),
+            Err(Error::Pdu(_))
+        ));
     }
 }

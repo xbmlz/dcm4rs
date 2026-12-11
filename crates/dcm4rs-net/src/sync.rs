@@ -1,60 +1,136 @@
-//! Blocking `std::net` association negotiation and the Verification service (PS3.8).
+//! Blocking `std::net` association negotiation, Verification and C-STORE (PS3.8, PS3.7).
 
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 
-use crate::dimse;
+use dcm4rs::{DataSet, TransferSyntax};
+
+use crate::dimse::{self, Command};
 use crate::error::{Error, Result};
-use crate::pdu::{read_pdu, write_pdu, Associate, Pdu};
-use crate::protocol::{self, ScpConfig, ScuConfig, CONTEXT_ID};
+use crate::pdu::{read_pdu, write_pdu, Pdu, Pdv};
+use crate::protocol::{
+    self, AcceptedContext, ContextProposal, ScpConfig, ScpHandler, ScuConfig, StoreRequest,
+    StoreResponse,
+};
 
-/// A Verification requestor (SCU).
+/// A DIMSE requestor for Verification and C-STORE.
 ///
-/// [`Scu::connect`] performs the association negotiation; the peer must accept a presentation
-/// context of the Verification SOP Class with Explicit VR Little Endian or Implicit VR Little
-/// Endian.
+/// [`Scu::connect`] proposes the Verification context; [`Scu::connect_with_contexts`] proposes
+/// arbitrary presentation contexts, such as a Storage SOP Class next to Verification.
 #[derive(Debug)]
 pub struct Scu {
     stream: TcpStream,
-    transfer_syntax: String,
+    contexts: Vec<AcceptedContext>,
     max_pdu_length: usize,
     next_message_id: u16,
 }
 
 impl Scu {
-    /// Connect to `addr` and negotiate an association for the Verification service.
-    ///
-    /// This blocks until the peer answers with A-ASSOCIATE-AC or A-ASSOCIATE-RJ.
+    /// Connect to `addr` and negotiate a Verification association.
     pub fn connect(addr: impl ToSocketAddrs, config: &ScuConfig) -> Result<Self> {
+        let proposals = [protocol::verification_context()];
+        Self::connect_with_contexts(addr, config, &proposals)
+    }
+
+    /// Connect to `addr` and negotiate the supplied presentation contexts.
+    pub fn connect_with_contexts(
+        addr: impl ToSocketAddrs,
+        config: &ScuConfig,
+        proposals: &[ContextProposal],
+    ) -> Result<Self> {
         let mut stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(config.timeout)?;
         stream.set_write_timeout(config.timeout)?;
 
-        write_pdu(&mut stream, &protocol::associate_request(config))?;
-        let negotiated = protocol::negotiate(read_pdu(&mut stream)?)?;
+        write_pdu(
+            &mut stream,
+            &protocol::associate_request_with_contexts(config, proposals),
+        )?;
+        let (contexts, max_pdu_length) =
+            protocol::negotiate_contexts(read_pdu(&mut stream)?, proposals)?;
         Ok(Self {
             stream,
-            transfer_syntax: negotiated.transfer_syntax,
-            max_pdu_length: negotiated.max_pdu_length,
+            contexts,
+            max_pdu_length,
             next_message_id: 1,
         })
     }
 
-    /// The transfer syntax the peer accepted for the Verification context.
+    /// The presentation contexts the peer accepted.
+    pub fn contexts(&self) -> &[AcceptedContext] {
+        &self.contexts
+    }
+
+    /// The transfer syntax accepted for Verification, or for the first context when the
+    /// association has no Verification context.
     pub fn transfer_syntax(&self) -> &str {
-        &self.transfer_syntax
+        self.contexts
+            .iter()
+            .find(|context| context.abstract_syntax == dimse::VERIFICATION_SOP_CLASS)
+            .or_else(|| self.contexts.first())
+            .map(|context| context.transfer_syntax.as_str())
+            .unwrap_or("")
     }
 
     /// Send C-ECHO-RQ and wait for the C-ECHO-RSP.
-    ///
-    /// Returns an error when the status is not success.
     pub fn echo(&mut self) -> Result<()> {
-        let message_id = self.next_message_id;
-        self.next_message_id = self.next_message_id.wrapping_add(1);
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == dimse::VERIFICATION_SOP_CLASS)
+            .ok_or_else(|| Error::Dimse("the peer accepted no Verification context".to_owned()))?;
+        let context_id = context.id;
+        let message_id = self.next_message_id();
         let command = dimse::echo_request(message_id)?;
-        self.send_command(&command)?;
-
-        let response = self.read_command()?;
+        self.send_command(context_id, &command)?;
+        let response = self.read_command(context_id)?;
         protocol::check_echo_response(&response, message_id)
+    }
+
+    /// Send C-STORE-RQ for `dataset` and return the peer's status.
+    ///
+    /// The association must have an accepted context whose abstract syntax is `sop_class`.
+    pub fn store(
+        &mut self,
+        sop_class: &str,
+        sop_instance: &str,
+        dataset: &DataSet,
+    ) -> Result<StoreResponse> {
+        let context = self
+            .contexts
+            .iter()
+            .find(|context| context.abstract_syntax == sop_class)
+            .ok_or_else(|| Error::Dimse(format!("the peer accepted no context for {sop_class}")))?;
+        let context_id = context.id;
+        let transfer_syntax =
+            TransferSyntax::from_uid(&context.transfer_syntax).ok_or_else(|| {
+                Error::Dimse(format!(
+                    "unknown transfer syntax {}",
+                    context.transfer_syntax
+                ))
+            })?;
+        let transfer_syntax = match transfer_syntax {
+            TransferSyntax::ExplicitVrLittleEndian | TransferSyntax::ImplicitVrLittleEndian => {
+                transfer_syntax
+            }
+            _ => {
+                return Err(Error::Dimse(
+                    "only uncompressed little-endian data sets are supported".to_owned(),
+                ))
+            }
+        };
+        let data = dataset.write(transfer_syntax)?;
+
+        let message_id = self.next_message_id();
+        let command = dimse::store_request(sop_class, sop_instance, message_id)?;
+        self.send_command(context_id, &command)?;
+        for pdv in protocol::data_pdvs(&data, self.max_pdu_length, context_id) {
+            write_pdu(&mut self.stream, &Pdu::PData(vec![pdv]))?;
+        }
+
+        let response = self.read_command(context_id)?;
+        let status = dimse::check_store_response(&response, message_id)?;
+        Ok(StoreResponse { status })
     }
 
     /// Send A-RELEASE-RQ and wait for A-RELEASE-RP.
@@ -71,26 +147,32 @@ impl Scu {
         }
     }
 
-    fn send_command(&mut self, command: &[u8]) -> Result<()> {
-        for pdv in protocol::command_pdvs(command, self.max_pdu_length, CONTEXT_ID)? {
+    fn next_message_id(&mut self) -> u16 {
+        let message_id = self.next_message_id;
+        self.next_message_id = self.next_message_id.wrapping_add(1);
+        message_id
+    }
+
+    fn send_command(&mut self, context_id: u8, command: &[u8]) -> Result<()> {
+        for pdv in protocol::command_pdvs(command, self.max_pdu_length, context_id)? {
             write_pdu(&mut self.stream, &Pdu::PData(vec![pdv]))?;
         }
         Ok(())
     }
 
-    fn read_command(&mut self) -> Result<Vec<u8>> {
+    fn read_command(&mut self, context_id: u8) -> Result<Vec<u8>> {
         let mut command = Vec::new();
         loop {
             match read_pdu(&mut self.stream)? {
                 Pdu::PData(pdvs) => {
                     let mut last = false;
                     for pdv in pdvs {
-                        if pdv.context_id != CONTEXT_ID {
+                        if pdv.context_id != context_id {
                             continue;
                         }
                         if !pdv.command {
                             return Err(Error::Dimse(
-                                "the peer sent a data set during a C-ECHO".to_owned(),
+                                "the peer sent a data set in a command response".to_owned(),
                             ));
                         }
                         command.extend_from_slice(&pdv.data);
@@ -103,7 +185,7 @@ impl Scu {
                 Pdu::ReleaseRequest => {
                     let _ = write_pdu(&mut self.stream, &Pdu::ReleaseResponse);
                     return Err(Error::Dimse(
-                        "the peer released the association during C-ECHO".to_owned(),
+                        "the peer released the association during a request".to_owned(),
                     ));
                 }
                 Pdu::Abort { source, reason } => {
@@ -113,7 +195,7 @@ impl Scu {
                 }
                 other => {
                     return Err(Error::Pdu(format!(
-                        "unexpected PDU during C-ECHO: {other:?}"
+                        "unexpected PDU during a request: {other:?}"
                     )))
                 }
             }
@@ -121,26 +203,36 @@ impl Scu {
     }
 }
 
-/// A Verification provider (SCP).
-///
-/// [`Scp::serve_one`] accepts one TCP connection and serves its association until the peer
-/// releases it or aborts. Call it in a loop (or from a thread per connection) to serve more.
-#[derive(Debug)]
+/// A DIMSE provider for Verification and whatever services its [`ScpHandler`] supports.
 pub struct Scp {
     listener: TcpListener,
     config: ScpConfig,
+    handler: Arc<dyn ScpHandler>,
 }
 
 impl Scp {
-    /// Bind to `addr`; port zero asks the operating system for a free port.
+    /// Bind to `addr` with the default Verification handler.
     pub fn bind(addr: impl ToSocketAddrs) -> Result<Self> {
-        Self::bind_with_config(addr, ScpConfig::default())
+        Self::bind_with(addr, ScpConfig::default(), Arc::new(()))
     }
 
-    /// Bind to `addr` with explicit timeout and PDU-length settings.
+    /// Bind to `addr` with explicit timeout and PDU-length settings and the default handler.
     pub fn bind_with_config(addr: impl ToSocketAddrs, config: ScpConfig) -> Result<Self> {
+        Self::bind_with(addr, config, Arc::new(()))
+    }
+
+    /// Bind to `addr` with an explicit provider handler.
+    pub fn bind_with(
+        addr: impl ToSocketAddrs,
+        config: ScpConfig,
+        handler: Arc<dyn ScpHandler>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind(addr)?;
-        Ok(Self { listener, config })
+        Ok(Self {
+            listener,
+            config,
+            handler,
+        })
     }
 
     /// The address the listener is bound to.
@@ -148,96 +240,192 @@ impl Scp {
         Ok(self.listener.local_addr()?)
     }
 
-    /// Accept one connection and serve its Verification association.
+    /// Accept one connection and serve its association.
     pub fn serve_one(&self) -> Result<()> {
         let (mut stream, _) = self.listener.accept()?;
         stream.set_read_timeout(self.config.timeout)?;
         stream.set_write_timeout(self.config.timeout)?;
-        self.handle(&mut stream)
+        serve_connection(&mut stream, &self.config, self.handler.as_ref())
     }
+}
 
-    fn handle(&self, stream: &mut TcpStream) -> Result<()> {
-        let request = match read_pdu(stream)? {
-            Pdu::AssociateRequest(request) => request,
-            other => {
-                return Err(Error::Pdu(format!(
-                    "expected an A-ASSOCIATE-RQ, got {other:?}"
-                )))
-            }
-        };
-        self.negotiate(stream, &request)?;
-        self.serve(stream)
-    }
-
-    fn negotiate(&self, stream: &mut TcpStream, request: &Associate) -> Result<()> {
-        let response = protocol::accept_association(request, &self.config);
-        write_pdu(stream, &response)?;
-        if let Pdu::AssociateReject {
+fn serve_connection(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    handler: &dyn ScpHandler,
+) -> Result<()> {
+    let request = match read_pdu(stream)? {
+        Pdu::AssociateRequest(request) => request,
+        other => {
+            return Err(Error::Pdu(format!(
+                "expected an A-ASSOCIATE-RQ, got {other:?}"
+            )))
+        }
+    };
+    let (response, accepted) = protocol::accept_association(&request, config, handler);
+    write_pdu(stream, &response)?;
+    if let Pdu::AssociateReject {
+        result,
+        source,
+        reason,
+    } = response
+    {
+        return Err(Error::Rejected {
             result,
             source,
             reason,
-        } = response
-        {
-            return Err(Error::Rejected {
-                result,
-                source,
-                reason,
-            });
-        }
-        Ok(())
+        });
     }
+    serve_commands(stream, config, &accepted, handler)
+}
 
-    fn serve(&self, stream: &mut TcpStream) -> Result<()> {
-        let mut command = Vec::new();
-        let mut context_id = 0u8;
-        loop {
-            match read_pdu(stream)? {
-                Pdu::PData(pdvs) => {
-                    let mut last = false;
-                    for pdv in pdvs {
-                        if !pdv.command {
-                            return Err(Error::Dimse(
-                                "a data set arrived during C-ECHO".to_owned(),
-                            ));
+fn serve_commands(
+    stream: &mut TcpStream,
+    config: &ScpConfig,
+    accepted: &[AcceptedContext],
+    handler: &dyn ScpHandler,
+) -> Result<()> {
+    loop {
+        match read_pdu(stream)? {
+            Pdu::PData(pdvs) => {
+                let (command, context_id) = read_command_pdvs(stream, pdvs)?;
+                match dimse::parse_command(&command)? {
+                    Command::Echo { message_id } => {
+                        let is_verification = accepted.iter().any(|context| {
+                            context.id == context_id
+                                && context.abstract_syntax == dimse::VERIFICATION_SOP_CLASS
+                        });
+                        if !is_verification {
+                            return Err(Error::Dimse(format!(
+                                "C-ECHO on context {context_id} is not Verification"
+                            )));
                         }
-                        context_id = pdv.context_id;
-                        command.extend_from_slice(&pdv.data);
-                        last |= pdv.last;
+                        let response = dimse::echo_response(message_id)?;
+                        send_command(stream, context_id, &response, config.max_pdu_length)?;
                     }
-                    if !last {
-                        continue;
+                    Command::Store {
+                        message_id,
+                        sop_class,
+                        sop_instance,
+                        has_data,
+                    } => {
+                        let data = if has_data {
+                            read_data(stream)?
+                        } else {
+                            Vec::new()
+                        };
+                        let status = match accepted.iter().find(|context| context.id == context_id)
+                        {
+                            None => dimse::STATUS_CANNOT_UNDERSTAND,
+                            Some(context) if context.abstract_syntax != sop_class => {
+                                dimse::STATUS_SOP_CLASS_NOT_SUPPORTED
+                            }
+                            Some(_) if !has_data => dimse::STATUS_CANNOT_UNDERSTAND,
+                            Some(context) => {
+                                let request = StoreRequest {
+                                    sop_class: &sop_class,
+                                    sop_instance: &sop_instance,
+                                    transfer_syntax: &context.transfer_syntax,
+                                    data: &data,
+                                };
+                                match handler.store(request) {
+                                    Ok(response) => response.status,
+                                    Err(_) => dimse::STATUS_CANNOT_UNDERSTAND,
+                                }
+                            }
+                        };
+                        let response =
+                            dimse::store_response(&sop_class, &sop_instance, message_id, status)?;
+                        send_command(stream, context_id, &response, config.max_pdu_length)?;
                     }
-                    let set = dimse::decode(&command)?;
-                    command.clear();
-                    let field = set.u16(dimse::COMMAND_FIELD)?;
-                    if field != dimse::C_ECHO_REQUEST {
+                    Command::Unsupported { field } => {
                         return Err(Error::Dimse(format!(
                             "unsupported command field 0x{field:04X}"
-                        )));
-                    }
-                    let message_id = set.u16(dimse::MESSAGE_ID)?;
-                    let response = dimse::echo_response(message_id)?;
-                    for pdv in protocol::command_pdvs(
-                        &response,
-                        self.config.max_pdu_length as usize,
-                        context_id,
-                    )? {
-                        write_pdu(stream, &Pdu::PData(vec![pdv]))?;
+                        )))
                     }
                 }
-                Pdu::ReleaseRequest => {
-                    write_pdu(stream, &Pdu::ReleaseResponse)?;
-                    return Ok(());
-                }
-                Pdu::Abort { .. } => return Ok(()),
-                other => {
-                    return Err(Error::Pdu(format!(
-                        "unexpected PDU during a C-ECHO association: {other:?}"
-                    )))
-                }
+            }
+            Pdu::ReleaseRequest => {
+                write_pdu(stream, &Pdu::ReleaseResponse)?;
+                return Ok(());
+            }
+            Pdu::Abort { .. } => return Ok(()),
+            other => {
+                return Err(Error::Pdu(format!(
+                    "unexpected PDU during an association: {other:?}"
+                )))
             }
         }
     }
+}
+
+fn read_command_pdvs(stream: &mut TcpStream, mut pdvs: Vec<Pdv>) -> Result<(Vec<u8>, u8)> {
+    let mut command = Vec::new();
+    let mut context_id = 0u8;
+    loop {
+        let mut last = false;
+        for pdv in pdvs {
+            if !pdv.command {
+                return Err(Error::Dimse(
+                    "a data set arrived before its command".to_owned(),
+                ));
+            }
+            context_id = pdv.context_id;
+            command.extend_from_slice(&pdv.data);
+            last |= pdv.last;
+        }
+        if last {
+            return Ok((command, context_id));
+        }
+        match read_pdu(stream)? {
+            Pdu::PData(next) => pdvs = next,
+            other => {
+                return Err(Error::Pdu(format!(
+                    "unexpected PDU while reading a command: {other:?}"
+                )))
+            }
+        }
+    }
+}
+
+fn read_data(stream: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    loop {
+        match read_pdu(stream)? {
+            Pdu::PData(pdvs) => {
+                let mut last = false;
+                for pdv in pdvs {
+                    if pdv.command {
+                        return Err(Error::Dimse(
+                            "a command arrived inside a data set".to_owned(),
+                        ));
+                    }
+                    data.extend_from_slice(&pdv.data);
+                    last |= pdv.last;
+                }
+                if last {
+                    return Ok(data);
+                }
+            }
+            other => {
+                return Err(Error::Pdu(format!(
+                    "unexpected PDU while reading a data set: {other:?}"
+                )))
+            }
+        }
+    }
+}
+
+fn send_command(
+    stream: &mut TcpStream,
+    context_id: u8,
+    command: &[u8],
+    max_pdu_length: u32,
+) -> Result<()> {
+    for pdv in protocol::command_pdvs(command, max_pdu_length as usize, context_id)? {
+        write_pdu(stream, &Pdu::PData(vec![pdv]))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -248,7 +436,7 @@ mod tests {
     use dcm4rs::DataSet;
 
     use super::*;
-    use crate::pdu::{Pdv, PresentationContext};
+    use crate::pdu::{Associate, PresentationContext};
     use crate::protocol::{
         APPLICATION_CONTEXT, CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED, CONTEXT_ACCEPTED,
         IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
@@ -272,7 +460,7 @@ mod tests {
 
     fn accepted_context() -> PresentationContext {
         PresentationContext {
-            id: CONTEXT_ID,
+            id: 1,
             abstract_syntax: String::new(),
             transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
             result: CONTEXT_ACCEPTED,
@@ -352,7 +540,7 @@ mod tests {
             write_pdu(stream, &acceptance(Vec::new())).expect("accept");
         });
         match Scu::connect(addr, &ScuConfig::default()).unwrap_err() {
-            Error::Pdu(message) => assert!(message.contains("presentation context")),
+            Error::Dimse(message) => assert!(message.contains("accepted no presentation context")),
             other => panic!("unexpected error: {other:?}"),
         }
         handle.join().expect("server thread");
@@ -368,7 +556,7 @@ mod tests {
             write_pdu(stream, &acceptance(vec![context])).expect("accept");
         });
         match Scu::connect(addr, &ScuConfig::default()).unwrap_err() {
-            Error::Dimse(message) => assert!(message.contains("rejected presentation context")),
+            Error::Dimse(message) => assert!(message.contains("accepted no presentation context")),
             other => panic!("unexpected error: {other:?}"),
         }
         handle.join().expect("server thread");
@@ -399,7 +587,7 @@ mod tests {
             write_pdu(
                 stream,
                 &Pdu::PData(vec![Pdv {
-                    context_id: CONTEXT_ID,
+                    context_id: 1,
                     command: true,
                     last: true,
                     data: response,
@@ -450,6 +638,65 @@ mod tests {
         let mut scu = Scu::connect(addr, &ScuConfig::default()).expect("associate");
         match scu.release() {
             Err(Error::Dimse(message)) => assert!(message.contains("aborted")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
+
+    const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
+
+    fn context(id: u8, transfer_syntax: &str) -> PresentationContext {
+        PresentationContext {
+            id,
+            abstract_syntax: String::new(),
+            transfer_syntaxes: vec![transfer_syntax.to_owned()],
+            result: CONTEXT_ACCEPTED,
+        }
+    }
+
+    #[test]
+    fn a_store_without_an_accepted_context_is_reported() {
+        let (addr, handle) = fake_server(|stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![accepted_context()])).expect("accept");
+        });
+        let mut scu = Scu::connect(addr, &ScuConfig::default()).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("accepted no context")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_store_with_an_encapsulated_transfer_syntax_is_reported() {
+        let encapsulated = "1.2.840.10008.1.2.4.50";
+        let (addr, handle) = fake_server(move |stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![context(3, encapsulated)])).expect("accept");
+        });
+        let proposals = [ContextProposal::new(3, CT, &[encapsulated])];
+        let mut scu =
+            Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("only uncompressed")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_store_with_an_unknown_transfer_syntax_is_reported() {
+        let unknown = "1.2.3";
+        let (addr, handle) = fake_server(move |stream| {
+            let _ = read_pdu(stream);
+            write_pdu(stream, &acceptance(vec![context(3, unknown)])).expect("accept");
+        });
+        let proposals = [ContextProposal::new(3, CT, &[unknown])];
+        let mut scu =
+            Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+        match scu.store(CT, "1.2.3", &DataSet::new()) {
+            Err(Error::Dimse(message)) => assert!(message.contains("unknown transfer syntax")),
             other => panic!("unexpected result: {other:?}"),
         }
         handle.join().expect("server thread");
