@@ -2,12 +2,14 @@
 //! Commitment.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use dcm4rs::uid::generate_uid;
 use dcm4rs::{DataSet, Tag};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 use crate::dimse::{self, Command};
@@ -64,10 +66,102 @@ async fn write_pdu(
     Ok(())
 }
 
+/// The transport underneath an association: plain TCP, or TLS when the transport features
+/// allow it.
+#[derive(Debug)]
+enum AsyncStream {
+    Plain(TcpStream),
+    #[cfg(feature = "tokio-tls")]
+    Client(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+    #[cfg(feature = "tokio-tls")]
+    Server(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for AsyncStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(feature = "tokio-tls")]
+            Self::Client(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(feature = "tokio-tls")]
+            Self::Server(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for AsyncStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(feature = "tokio-tls")]
+            Self::Client(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(feature = "tokio-tls")]
+            Self::Server(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(feature = "tokio-tls")]
+            Self::Client(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(feature = "tokio-tls")]
+            Self::Server(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(feature = "tokio-tls")]
+            Self::Client(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(feature = "tokio-tls")]
+            Self::Server(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
+}
+
+impl AsyncStream {
+    /// Wait until at least one byte can be read, without consuming it.
+    ///
+    /// Returns the number of buffered bytes, which is zero at end of stream. Cancelling the
+    /// future loses nothing: any byte already read stays buffered in the transport.
+    async fn wait_readable(&mut self) -> Result<usize> {
+        match self {
+            Self::Plain(stream) => {
+                let mut probe = [0u8; 1];
+                Ok(stream.peek(&mut probe).await?)
+            }
+            #[cfg(feature = "tokio-tls")]
+            Self::Client(stream) => buffered(stream).await,
+            #[cfg(feature = "tokio-tls")]
+            Self::Server(stream) => buffered(stream).await,
+        }
+    }
+}
+
+#[cfg(feature = "tokio-tls")]
+async fn buffered(stream: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<usize> {
+    let length = std::future::poll_fn(|cx| {
+        tokio::io::AsyncBufRead::poll_fill_buf(Pin::new(&mut *stream), cx)
+            .map(|buffer| buffer.map(<[u8]>::len))
+    })
+    .await?;
+    Ok(length)
+}
+
 /// A Tokio DIMSE requestor for Verification, C-STORE, C-FIND, C-GET and C-MOVE.
 #[derive(Debug)]
 pub struct AsyncScu {
-    stream: TcpStream,
+    stream: AsyncStream,
     contexts: Vec<AcceptedContext>,
     max_pdu_length: usize,
     async_operations_window: Option<protocol::AsyncOperationsWindow>,
@@ -90,7 +184,20 @@ impl AsyncScu {
         config: &ScuConfig,
         proposals: &[ContextProposal],
     ) -> Result<Self> {
-        let mut stream = TcpStream::connect(addr).await?;
+        let stream = TcpStream::connect(addr).await?;
+        #[cfg(feature = "tokio-tls")]
+        let mut stream = match &config.tls {
+            Some(tls) => {
+                let server_name =
+                    rustls::pki_types::ServerName::IpAddress(stream.peer_addr()?.ip().into());
+                AsyncStream::Client(Box::new(
+                    crate::tls::connect_async(stream, tls, server_name, config.timeout).await?,
+                ))
+            }
+            None => AsyncStream::Plain(stream),
+        };
+        #[cfg(not(feature = "tokio-tls"))]
+        let mut stream = AsyncStream::Plain(stream);
         write_pdu(
             &mut stream,
             &protocol::associate_request_with_contexts(config, proposals),
@@ -932,7 +1039,8 @@ impl AsyncScp {
     /// Accept one connection and serve its association.
     pub async fn serve_one(&self) -> Result<()> {
         let (stream, _) = self.listener.accept().await?;
-        serve_connection(stream, self.config.clone(), self.handler.clone()).await
+        let mut stream = secure(stream, &self.config).await?;
+        serve_connection(&mut stream, self.config.clone(), self.handler.clone()).await
     }
 
     /// Accept associations forever, spawning one Tokio task per connection.
@@ -950,7 +1058,11 @@ impl AsyncScp {
             let handler = Arc::clone(&self.handler);
             let on_error = Arc::clone(&on_error);
             tokio::spawn(async move {
-                if let Err(error) = serve_connection(stream, config, handler).await {
+                let mut stream = match secure(stream, &config).await {
+                    Ok(stream) => stream,
+                    Err(error) => return on_error(error),
+                };
+                if let Err(error) = serve_connection(&mut stream, config, handler).await {
                     on_error(error);
                 }
             });
@@ -958,12 +1070,24 @@ impl AsyncScp {
     }
 }
 
+/// Wrap an accepted connection in TLS when the provider is configured for it.
+async fn secure(stream: TcpStream, config: &ScpConfig) -> Result<AsyncStream> {
+    #[cfg(feature = "tokio-tls")]
+    if let Some(tls) = &config.tls {
+        return Ok(AsyncStream::Server(Box::new(
+            crate::tls::accept_async(stream, tls, config.timeout).await?,
+        )));
+    }
+    let _ = config;
+    Ok(AsyncStream::Plain(stream))
+}
+
 async fn serve_connection(
-    mut stream: TcpStream,
+    stream: &mut AsyncStream,
     config: ScpConfig,
     handler: Arc<dyn ScpHandler>,
 ) -> Result<()> {
-    let request = match read_pdu(&mut stream, config.timeout).await? {
+    let request = match read_pdu(stream, config.timeout).await? {
         Pdu::AssociateRequest(request) => request,
         other => {
             return Err(Error::Pdu(format!(
@@ -972,7 +1096,7 @@ async fn serve_connection(
         }
     };
     let (response, accepted) = protocol::accept_association(&request, &config, handler.as_ref());
-    write_pdu(&mut stream, &response, config.timeout).await?;
+    write_pdu(stream, &response, config.timeout).await?;
     if let Pdu::AssociateReject {
         result,
         source,
@@ -994,17 +1118,16 @@ async fn serve_connection(
 }
 
 async fn serve_commands(
-    mut stream: TcpStream,
+    stream: &mut AsyncStream,
     config: ScpConfig,
     accepted: &[AcceptedContext],
     handler: &dyn ScpHandler,
 ) -> Result<()> {
     let mut next_message_id = 1u16;
     loop {
-        match read_pdu(&mut stream, config.timeout).await? {
+        match read_pdu(stream, config.timeout).await? {
             Pdu::PData(pdvs) => {
-                let (command, context_id) =
-                    read_command_pdvs(&mut stream, pdvs, config.timeout).await?;
+                let (command, context_id) = read_command_pdvs(stream, pdvs, config.timeout).await?;
                 match dimse::parse_command(&command)? {
                     Command::Echo { message_id } => {
                         let is_verification = accepted.iter().any(|context| {
@@ -1018,7 +1141,7 @@ async fn serve_commands(
                         }
                         let response = dimse::echo_response(message_id)?;
                         send_command(
-                            &mut stream,
+                            stream,
                             context_id,
                             &response,
                             config.max_pdu_length,
@@ -1033,7 +1156,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         let data = if has_data {
-                            read_data(&mut stream, config.timeout).await?
+                            read_data(stream, config.timeout).await?
                         } else {
                             Vec::new()
                         };
@@ -1060,7 +1183,7 @@ async fn serve_commands(
                         let response =
                             dimse::store_response(&sop_class, &sop_instance, message_id, status)?;
                         send_command(
-                            &mut stream,
+                            stream,
                             context_id,
                             &response,
                             config.max_pdu_length,
@@ -1074,7 +1197,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         let status = handle_find(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1089,7 +1212,7 @@ async fn serve_commands(
                         .await?;
                         let response = dimse::find_response(&sop_class, message_id, status, false)?;
                         send_command(
-                            &mut stream,
+                            stream,
                             context_id,
                             &response,
                             config.max_pdu_length,
@@ -1103,7 +1226,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         let result = handle_get(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1126,7 +1249,7 @@ async fn serve_commands(
                             result.warning,
                         )?;
                         send_command(
-                            &mut stream,
+                            stream,
                             context_id,
                             &response,
                             config.max_pdu_length,
@@ -1141,7 +1264,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         let result = handle_move(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1164,7 +1287,7 @@ async fn serve_commands(
                             result.warning,
                         )?;
                         send_command(
-                            &mut stream,
+                            stream,
                             context_id,
                             &response,
                             config.max_pdu_length,
@@ -1183,7 +1306,7 @@ async fn serve_commands(
                             && action_type == dimse::ACTION_TYPE_STORAGE_COMMITMENT_REQUEST
                         {
                             handle_storage_commitment(
-                                &mut stream,
+                                stream,
                                 &config,
                                 handler,
                                 accepted,
@@ -1200,7 +1323,7 @@ async fn serve_commands(
                             .await?;
                         } else {
                             handle_n_request(
-                                &mut stream,
+                                stream,
                                 &config,
                                 handler,
                                 accepted,
@@ -1225,7 +1348,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         handle_n_request(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1248,7 +1371,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         handle_n_request(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1271,7 +1394,7 @@ async fn serve_commands(
                         has_data,
                     } => {
                         handle_n_request(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1294,7 +1417,7 @@ async fn serve_commands(
                         attribute_identifiers,
                     } => {
                         handle_n_request(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1316,7 +1439,7 @@ async fn serve_commands(
                         sop_instance,
                     } => {
                         handle_n_request(
-                            &mut stream,
+                            stream,
                             &config,
                             handler,
                             accepted,
@@ -1345,7 +1468,7 @@ async fn serve_commands(
                 }
             }
             Pdu::ReleaseRequest => {
-                write_pdu(&mut stream, &Pdu::ReleaseResponse, config.timeout).await?;
+                write_pdu(stream, &Pdu::ReleaseResponse, config.timeout).await?;
                 return Ok(());
             }
             Pdu::Abort { .. } => return Ok(()),
@@ -1359,7 +1482,7 @@ async fn serve_commands(
 }
 
 async fn read_command_pdvs(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     mut pdvs: Vec<Pdv>,
     timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, u8)> {
@@ -1391,7 +1514,7 @@ async fn read_command_pdvs(
     }
 }
 
-async fn read_data(stream: &mut TcpStream, timeout: Option<Duration>) -> Result<Vec<u8>> {
+async fn read_data(stream: &mut AsyncStream, timeout: Option<Duration>) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     loop {
         match read_pdu(stream, timeout).await? {
@@ -1420,7 +1543,7 @@ async fn read_data(stream: &mut TcpStream, timeout: Option<Duration>) -> Result<
 }
 
 async fn handle_find(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1490,12 +1613,11 @@ const CANCEL_POLL_TIMEOUT: Duration = Duration::from_millis(2);
 /// The wait is bounded by [`CANCEL_POLL_TIMEOUT`], but only the peek is timed: once data is
 /// available the PDU is read under the session timeout, so a timer never cancels a half-read.
 async fn poll_cancel(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     message_id: u16,
     timeout: Option<Duration>,
 ) -> Result<bool> {
-    let mut probe = [0u8; 1];
-    match tokio::time::timeout(CANCEL_POLL_TIMEOUT, stream.peek(&mut probe)).await {
+    match tokio::time::timeout(CANCEL_POLL_TIMEOUT, stream.wait_readable()).await {
         Err(_) => return Ok(false),
         Ok(Ok(0)) => {
             return Err(Error::Dimse(
@@ -1503,7 +1625,7 @@ async fn poll_cancel(
             ))
         }
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => return Err(error.into()),
+        Ok(Err(error)) => return Err(error),
     }
     match read_pdu(stream, timeout).await? {
         Pdu::PData(pdvs) => {
@@ -1533,7 +1655,7 @@ async fn poll_cancel(
 }
 
 async fn handle_get(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1728,7 +1850,7 @@ async fn handle_get(
 }
 
 async fn handle_move(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1788,6 +1910,8 @@ async fn handle_move(
         async_operations_window: None,
         sop_class_extended: Vec::new(),
         user_identity: None,
+        #[cfg(feature = "tls")]
+        tls: None,
     };
     let mut proposals: Vec<ContextProposal> = Vec::new();
     for instance in &attempt.instances {
@@ -1873,7 +1997,7 @@ struct StorageAction<'a> {
 }
 
 async fn handle_storage_commitment(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1995,7 +2119,7 @@ fn commit_instances(
 }
 
 async fn read_n_event_report_response(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     context_id: u8,
     message_id: u16,
     timeout: Option<Duration>,
@@ -2046,7 +2170,7 @@ struct NRequest<'a> {
 }
 
 async fn request_data(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     has_data: bool,
     timeout: Option<Duration>,
 ) -> Result<Vec<u8>> {
@@ -2058,7 +2182,7 @@ async fn request_data(
 }
 
 async fn handle_n_request(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -2190,7 +2314,7 @@ fn take_message_id(next: &mut u16) -> u16 {
 }
 
 async fn send_data(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     context_id: u8,
     data: &[u8],
     max_pdu_length: u32,
@@ -2203,7 +2327,7 @@ async fn send_data(
 }
 
 async fn send_command(
-    stream: &mut TcpStream,
+    stream: &mut AsyncStream,
     context_id: u8,
     command: &[u8],
     max_pdu_length: u32,
@@ -2230,15 +2354,15 @@ mod tests {
 
     const TEST_TIMEOUT: Option<Duration> = Some(Duration::from_secs(5));
 
-    async fn peer_streams() -> (TcpStream, TcpStream) {
+    async fn peer_streams() -> (AsyncStream, AsyncStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("address");
         let client = TcpStream::connect(addr).await.expect("connect");
         let (server, _) = listener.accept().await.expect("accept");
-        (server, client)
+        (AsyncStream::Plain(server), AsyncStream::Plain(client))
     }
 
-    async fn write_command(stream: &mut TcpStream, command: &[u8]) {
+    async fn write_command(stream: &mut AsyncStream, command: &[u8]) {
         let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
         write_pdu(stream, &Pdu::PData(pdvs), TEST_TIMEOUT)
             .await
@@ -2288,7 +2412,7 @@ mod tests {
         ]
     }
 
-    async fn run_get(server: TcpStream) -> Result<GetResult> {
+    async fn run_get(server: AsyncStream) -> Result<GetResult> {
         let mut server = server;
         let config = ScpConfig::default();
         let accepted = get_accepted();
@@ -2454,11 +2578,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_stray_cancel_is_ignored() {
-        let (server, mut client) = peer_streams().await;
+        let (mut server, mut client) = peer_streams().await;
         let serve = tokio::spawn(async move {
             let config = ScpConfig::default();
             let handler = ();
-            serve_commands(server, config, &[], &handler).await
+            serve_commands(&mut server, config, &[], &handler).await
         });
         write_command(&mut client, &dimse::cancel_request(3).expect("request")).await;
         write_pdu(&mut client, &Pdu::ReleaseRequest, TEST_TIMEOUT)
@@ -2652,7 +2776,8 @@ mod tests {
     async fn an_association_rejection_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(
                 &mut stream,
@@ -2677,7 +2802,8 @@ mod tests {
     async fn an_accept_without_the_context_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(&mut stream, &acceptance(Vec::new()), timeout())
                 .await
@@ -2697,7 +2823,8 @@ mod tests {
     async fn a_rejected_context_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             let mut context = accepted_context();
             context.result = CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED;
@@ -2720,7 +2847,8 @@ mod tests {
     async fn an_unexpected_association_response_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(&mut stream, &Pdu::ReleaseResponse, timeout())
                 .await
@@ -2740,7 +2868,8 @@ mod tests {
     async fn a_failed_echo_status_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout())
                 .await
                 .expect("association request");
@@ -2782,7 +2911,8 @@ mod tests {
     async fn a_release_during_echo_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout())
                 .await
                 .expect("association request");
@@ -2815,7 +2945,8 @@ mod tests {
     async fn an_abort_during_release_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout())
                 .await
                 .expect("association request");
@@ -2874,7 +3005,7 @@ mod tests {
             .expect("associate")
     }
 
-    async fn get_setup(stream: &mut TcpStream) -> u16 {
+    async fn get_setup(stream: &mut AsyncStream) -> u16 {
         let _ = read_pdu(stream, timeout())
             .await
             .expect("association request");
@@ -2922,7 +3053,7 @@ mod tests {
         dimse::get_response("1.2.3", message_id, status, 0, 0, 0).expect("get response")
     }
 
-    async fn send_command_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+    async fn send_command_set(stream: &mut AsyncStream, context_id: u8, data: Vec<u8>) {
         write_pdu(
             stream,
             &Pdu::PData(vec![Pdv {
@@ -2937,7 +3068,7 @@ mod tests {
         .expect("command");
     }
 
-    async fn send_data_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+    async fn send_data_set(stream: &mut AsyncStream, context_id: u8, data: Vec<u8>) {
         write_pdu(
             stream,
             &Pdu::PData(vec![Pdv {
@@ -2964,7 +3095,8 @@ mod tests {
     async fn a_pending_get_response_is_ignored_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let message_id = get_setup(&mut stream).await;
             send_command_set(
                 &mut stream,
@@ -2996,7 +3128,8 @@ mod tests {
     async fn a_c_store_without_data_is_answered_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let message_id = get_setup(&mut stream).await;
             send_command_set(&mut stream, 3, c_store_command(message_id, false)).await;
 
@@ -3039,7 +3172,8 @@ mod tests {
     async fn a_second_c_store_after_a_callback_error_is_answered_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let message_id = get_setup(&mut stream).await;
             let data = encoded_dataset();
             send_command_set(&mut stream, 3, c_store_command(10, true)).await;
@@ -3076,7 +3210,8 @@ mod tests {
     async fn a_get_aborted_by_the_peer_is_reported_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = get_setup(&mut stream).await;
             write_pdu(
                 &mut stream,
@@ -3106,7 +3241,8 @@ mod tests {
     async fn a_get_released_by_the_peer_is_reported_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = get_setup(&mut stream).await;
             write_pdu(&mut stream, &Pdu::ReleaseRequest, timeout())
                 .await
@@ -3132,7 +3268,8 @@ mod tests {
     async fn a_data_set_where_a_command_is_expected_is_reported_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = get_setup(&mut stream).await;
             send_data_set(&mut stream, 1, vec![0]).await;
         });
@@ -3153,7 +3290,8 @@ mod tests {
     async fn an_unexpected_command_during_get_is_reported_async() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let message_id = get_setup(&mut stream).await;
             send_command_set(
                 &mut stream,
@@ -3179,7 +3317,8 @@ mod tests {
     async fn a_store_without_an_accepted_context_is_reported() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(
                 &mut stream,
@@ -3204,7 +3343,8 @@ mod tests {
         let encapsulated = "1.2.840.10008.1.2.4.50";
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(
                 &mut stream,
@@ -3261,7 +3401,8 @@ mod tests {
         let unknown = "1.2.3";
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(
                 &mut stream,
@@ -3289,7 +3430,8 @@ mod tests {
     async fn a_find_continues_after_a_pending_warning() {
         let (listener, addr) = listener().await;
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut stream = AsyncStream::Plain(stream);
             let _ = read_pdu(&mut stream, timeout()).await;
             write_pdu(
                 &mut stream,
