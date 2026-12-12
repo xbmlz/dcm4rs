@@ -27,6 +27,9 @@ mod error;
 mod pdu;
 mod protocol;
 
+#[cfg(feature = "tls")]
+pub mod tls;
+
 mod sync;
 
 #[cfg(feature = "tokio")]
@@ -43,6 +46,9 @@ pub use protocol::{
     STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
+
+#[cfg(feature = "tls")]
+pub use tls::{TlsClient, TlsServer, VerifyPeer};
 
 #[cfg(feature = "tokio")]
 pub use asynchronous::{AsyncScp, AsyncScu};

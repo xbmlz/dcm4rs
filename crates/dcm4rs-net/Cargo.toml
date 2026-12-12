@@ -13,10 +13,19 @@ publish = false
 # Tokio requestor and provider for Tokio-based async use.
 # The blocking `std::net` API is always available and pulls in no async runtime.
 tokio = ["dep:tokio"]
+# TLS for the blocking transport (PS3.15) via rustls.
+tls = ["dep:rustls", "dep:rustls-pemfile", "dep:webpki-roots"]
+# TLS for the Tokio transport; implies `tls` and `tokio`.
+tokio-tls = ["tls", "tokio", "dep:tokio-rustls"]
 
 [dependencies]
 dcm4rs = { workspace = true, features = ["pixel-jpegls", "pixel-j2k", "pixel-jxl"] }
 tokio = { version = "1", optional = true, features = ["net", "io-util", "time", "rt"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-pemfile = { version = "2", optional = true }
+webpki-roots = { version = "0.26", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

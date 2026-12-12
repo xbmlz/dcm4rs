@@ -284,6 +284,32 @@ Enable the async transport with
 crate uses `std::net` and pulls in no async runtime. For many associations, spawn a Tokio task per
 `serve_one` call, or move the blocking `Scp` to a dedicated thread or `spawn_blocking`.
 
+TLS (PS3.15 B.10) is built on rustls and lives behind the `tls` feature for the blocking
+transport and `tokio-tls` for the Tokio one. A requestor sets `ScuConfig::tls` to a `TlsClient`
+and a provider sets `ScpConfig::tls` to a `TlsServer`. `TlsClient::with_webpki_roots` verifies the
+provider against the built-in roots and `TlsClient::with_roots_pem` against a private CA;
+`TlsClient::unverified` accepts any certificate, and `TlsClient::verify_peer` adds a callback
+over the provider's DER chain after the handshake (the equivalent of pynetdicom's `verify_peer`),
+returning an error to abort the association. `TlsClient::with_client_certificate` and
+`TlsServer::require_client_certificate` add mutual authentication, and `TlsServer::verify_client`
+runs a callback over the requestor's chain. Both sides use TLS 1.2 and 1.3 with the rustls `ring`
+provider, and the handshake is bounded by the association timeout. The provider's server name is
+the peer's socket address, so a certificate for an IP endpoint needs an IP subject alternative
+name:
+
+```rust
+use dcm4rs_net::{Scu, ScuConfig, TlsClient};
+
+let config = ScuConfig {
+    tls: Some(TlsClient::with_roots_pem(ca_pem)?),
+    ..ScuConfig::default()
+};
+let mut scu = Scu::connect("127.0.0.1:2762", &config)?;
+scu.echo()?;
+scu.release()?;
+# Ok::<(), dcm4rs_net::Error>(())
+```
+
 C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
 set over an accepted Storage presentation context. C-FIND queries go to `ScpHandler::find`, which
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
