@@ -28,6 +28,11 @@
 - User Identity Negotiation (PS3.8 9.3.3.7): `ScuConfig::user_identity` presents a username,
   username and password, or an opaque identity; `ScpHandler::user_identity` validates it (the
   default rejects with reason 2), and `Scu::user_identity_response` reports the provider's answer.
+- Asynchronous Operations Window and SOP Class Extended Negotiation (PS3.8 D.3.3.3 and D.3.3.5):
+  `ScuConfig::async_operations_window` and `ScuConfig::sop_class_extended` propose them,
+  `ScpHandler::async_operations_window` and `ScpHandler::sop_class_extended` answer them (the
+  defaults grant synchronous operations only and decline extended negotiation), and
+  `Scu::async_operations_window` / `Scu::sop_class_extended` report what the provider granted.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.

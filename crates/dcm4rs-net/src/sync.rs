@@ -27,6 +27,8 @@ pub struct Scu {
     stream: TcpStream,
     contexts: Vec<AcceptedContext>,
     max_pdu_length: usize,
+    async_operations_window: Option<protocol::AsyncOperationsWindow>,
+    sop_class_extended: Vec<protocol::SopClassExtendedNegotiation>,
     user_identity_response: Option<protocol::UserIdentityResponse>,
     next_message_id: u16,
 }
@@ -52,13 +54,14 @@ impl Scu {
             &mut stream,
             &protocol::associate_request_with_contexts(config, proposals),
         )?;
-        let (contexts, max_pdu_length, user_identity_response) =
-            protocol::negotiate_contexts(read_pdu(&mut stream)?, proposals)?;
+        let negotiation = protocol::negotiate_contexts(read_pdu(&mut stream)?, proposals)?;
         Ok(Self {
             stream,
-            contexts,
-            max_pdu_length,
-            user_identity_response,
+            contexts: negotiation.contexts,
+            max_pdu_length: negotiation.max_pdu_length,
+            async_operations_window: negotiation.async_operations_window,
+            sop_class_extended: negotiation.sop_class_extended,
+            user_identity_response: negotiation.user_identity_response,
             next_message_id: 1,
         })
     }
@@ -66,6 +69,16 @@ impl Scu {
     /// The presentation contexts the peer accepted.
     pub fn contexts(&self) -> &[AcceptedContext] {
         &self.contexts
+    }
+
+    /// The Asynchronous Operations Window the peer granted, if it answered the proposal.
+    pub fn async_operations_window(&self) -> Option<protocol::AsyncOperationsWindow> {
+        self.async_operations_window
+    }
+
+    /// The SOP Class Extended Negotiations the peer answered.
+    pub fn sop_class_extended(&self) -> &[protocol::SopClassExtendedNegotiation] {
+        &self.sop_class_extended
     }
 
     /// The provider's answer to the user identity sent in the A-ASSOCIATE-RQ, if it answered.
@@ -1598,6 +1611,8 @@ fn handle_move(
         called_ae: attempt.destination_ae.clone(),
         timeout: config.timeout,
         max_pdu_length: config.max_pdu_length,
+        async_operations_window: None,
+        sop_class_extended: Vec::new(),
         user_identity: None,
     };
     let mut proposals: Vec<ContextProposal> = Vec::new();
@@ -2352,6 +2367,8 @@ mod tests {
             application_context: APPLICATION_CONTEXT.to_owned(),
             presentation_contexts: contexts,
             role_selections: Vec::new(),
+            async_operations_window: None,
+            sop_class_extended: Vec::new(),
             user_identity: None,
             user_identity_response: None,
             max_pdu_length: MAX_PDU_LENGTH,
