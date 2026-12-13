@@ -5,6 +5,7 @@ mod config;
 mod dataset;
 mod handler;
 mod identity;
+mod instance_availability;
 mod messages;
 mod storage_commitment;
 
@@ -25,6 +26,10 @@ pub use config::*;
 pub(crate) use dataset::*;
 pub use handler::*;
 pub use identity::*;
+pub use instance_availability::{
+    InstanceAvailability, InstanceAvailabilityItem, InstanceAvailabilityNotification,
+    SeriesAvailability, StudyAvailability, INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
+};
 pub(crate) use messages::*;
 pub(crate) use storage_commitment::*;
 

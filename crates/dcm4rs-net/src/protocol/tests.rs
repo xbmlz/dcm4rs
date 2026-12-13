@@ -619,3 +619,74 @@ fn an_unproducible_encapsulated_syntax_is_rejected() {
         .expect_err("unsupported");
     assert!(error.to_string().contains("cannot produce"));
 }
+
+#[test]
+fn instance_availability_notification_round_trips() {
+    let notification = InstanceAvailabilityNotification {
+        studies: vec![StudyAvailability {
+            study_instance_uid: "1.2.3".to_owned(),
+            series: vec![SeriesAvailability {
+                series_instance_uid: "1.2.3.4".to_owned(),
+                instances: vec![
+                    InstanceAvailabilityItem {
+                        sop_class: "1.2.840.10008.5.1.4.1.1.2".to_owned(),
+                        sop_instance: "1.2.3.4.5".to_owned(),
+                        availability: InstanceAvailability::Online,
+                    },
+                    InstanceAvailabilityItem {
+                        sop_class: "1.2.840.10008.5.1.4.1.1.2".to_owned(),
+                        sop_instance: "1.2.3.4.6".to_owned(),
+                        availability: InstanceAvailability::Nearline,
+                    },
+                ],
+            }],
+        }],
+    };
+    let dataset = notification.to_dataset().expect("dataset");
+    assert_eq!(
+        InstanceAvailabilityNotification::from_dataset(&dataset).expect("parse"),
+        notification
+    );
+}
+
+#[test]
+fn instance_availability_rejects_an_unknown_value() {
+    let mut instance = DataSet::new();
+    instance.set_string(
+        Tag::new(0x0008, 0x1150),
+        Vr::Ui,
+        "1.2.840.10008.5.1.4.1.1.2",
+    );
+    instance.set_string(Tag::new(0x0008, 0x1155), Vr::Ui, "1.2.3.4.5");
+    instance.set_string(Tag::new(0x0008, 0x0056), Vr::Cs, "SOMEDAY");
+    let mut series = DataSet::new();
+    series.set_string(Tag::new(0x0020, 0x000e), Vr::Ui, "1.2.3.4");
+    series.set_sequence(Tag::new(0x0008, 0x1140), vec![instance]);
+    let mut study = DataSet::new();
+    study.set_string(Tag::new(0x0020, 0x000d), Vr::Ui, "1.2.3");
+    study.set_sequence(Tag::new(0x0008, 0x1115), vec![series]);
+    let mut dataset = DataSet::new();
+    dataset.set_sequence(Tag::new(0x0008, 0x1190), vec![study]);
+    assert!(InstanceAvailabilityNotification::from_dataset(&dataset).is_err());
+}
+
+#[test]
+fn instance_availability_requires_the_studies_sequence() {
+    assert!(InstanceAvailabilityNotification::from_dataset(&DataSet::new()).is_err());
+}
+
+#[test]
+fn instance_availability_values_round_trip() {
+    for (availability, code) in [
+        (InstanceAvailability::Online, "ONLINE"),
+        (InstanceAvailability::Nearline, "NEARLINE"),
+        (InstanceAvailability::Offline, "OFFLINE"),
+        (InstanceAvailability::Unavailable, "UNAVAILABLE"),
+    ] {
+        assert_eq!(availability.code(), code);
+        assert_eq!(
+            InstanceAvailability::parse(code).expect("parse"),
+            availability
+        );
+    }
+}

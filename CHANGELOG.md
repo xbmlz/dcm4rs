@@ -61,6 +61,10 @@
   allocates its output.
 - `PixelDescriptor::checked_frame_size` reports a frame size that does not fit in `usize`
   instead of overflowing.
+- `dcm4rs-net` supports the Instance Availability Notification SOP Class (`1.2.840.10008.5.1.4.33`):
+  `InstanceAvailabilityNotification` builds and parses the N-CREATE attribute list (studies,
+  series, instances and their availability), and `Scu::notify_instance_availability` /
+  `AsyncScu::notify_instance_availability` send it.
 
 ### Changed
 
