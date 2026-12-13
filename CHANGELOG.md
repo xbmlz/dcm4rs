@@ -33,6 +33,13 @@
   `ScpHandler::async_operations_window` and `ScpHandler::sop_class_extended` answer them (the
   defaults grant synchronous operations only and decline extended negotiation), and
   `Scu::async_operations_window` / `Scu::sop_class_extended` report what the provider granted.
+- TLS for the upper layer (PS3.15 B.10) behind the `tls` feature for the blocking transport and
+  `tokio-tls` for the Tokio one. `ScuConfig::tls` takes a `TlsClient` and `ScpConfig::tls` a
+  `TlsServer`, both built on rustls with TLS 1.2 and 1.3: the webpki roots or a supplied CA
+  verify the peer, `TlsClient::unverified` accepts any certificate, and
+  `TlsClient::verify_peer` / `TlsServer::verify_client` run a callback over the peer's DER chain
+  (the equivalent of pynetdicom's `verify_peer`). Client certificates are supported on both
+  sides, and the handshake is bounded by the association timeout.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
 - A CI job that checks the workspace on the declared MSRV.

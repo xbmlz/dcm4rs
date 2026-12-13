@@ -161,6 +161,9 @@ pub struct ScuConfig {
     pub sop_class_extended: Vec<SopClassExtendedNegotiation>,
     /// User identity presented in the A-ASSOCIATE-RQ (PS3.8 9.3.3.7); `None` sends none.
     pub user_identity: Option<UserIdentity>,
+    /// TLS settings (PS3.15 B.10); `None` connects over plain TCP.
+    #[cfg(feature = "tls")]
+    pub tls: Option<crate::tls::TlsClient>,
 }
 
 impl Default for ScuConfig {
@@ -173,6 +176,8 @@ impl Default for ScuConfig {
             async_operations_window: None,
             sop_class_extended: Vec::new(),
             user_identity: None,
+            #[cfg(feature = "tls")]
+            tls: None,
         }
     }
 }
@@ -184,6 +189,9 @@ pub struct ScpConfig {
     pub timeout: Option<Duration>,
     /// Maximum PDU length advertised in the A-ASSOCIATE-AC user information.
     pub max_pdu_length: u32,
+    /// TLS settings (PS3.15 B.10); `None` serves over plain TCP.
+    #[cfg(feature = "tls")]
+    pub tls: Option<crate::tls::TlsServer>,
 }
 
 impl Default for ScpConfig {
@@ -191,6 +199,8 @@ impl Default for ScpConfig {
         Self {
             timeout: Some(DEFAULT_TIMEOUT),
             max_pdu_length: MAX_PDU_LENGTH,
+            #[cfg(feature = "tls")]
+            tls: None,
         }
     }
 }

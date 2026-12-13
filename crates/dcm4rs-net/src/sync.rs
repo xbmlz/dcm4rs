@@ -1,6 +1,7 @@
 //! Blocking `std::net` association negotiation, Verification, C-STORE, C-FIND, C-GET and C-MOVE
 //! (PS3.8, PS3.7).
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,13 +19,79 @@ use crate::protocol::{
     StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
 };
 
+/// The stream behind an association: plain TCP, or TLS with rustls (PS3.15 B.10).
+#[derive(Debug)]
+enum Stream {
+    Plain(TcpStream),
+    #[cfg(feature = "tls")]
+    Client(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    #[cfg(feature = "tls")]
+    Server(Box<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>),
+}
+
+impl Stream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.set_read_timeout(timeout),
+            #[cfg(feature = "tls")]
+            Self::Client(stream) => stream.sock.set_read_timeout(timeout),
+            #[cfg(feature = "tls")]
+            Self::Server(stream) => stream.sock.set_read_timeout(timeout),
+        }
+    }
+
+    fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+        match self {
+            Self::Plain(stream) => stream.read_timeout(),
+            #[cfg(feature = "tls")]
+            Self::Client(stream) => stream.sock.read_timeout(),
+            #[cfg(feature = "tls")]
+            Self::Server(stream) => stream.sock.read_timeout(),
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(buf),
+            #[cfg(feature = "tls")]
+            Self::Client(stream) => stream.read(buf),
+            #[cfg(feature = "tls")]
+            Self::Server(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(buf),
+            #[cfg(feature = "tls")]
+            Self::Client(stream) => stream.write(buf),
+            #[cfg(feature = "tls")]
+            Self::Server(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(stream) => stream.flush(),
+            #[cfg(feature = "tls")]
+            Self::Client(stream) => stream.flush(),
+            #[cfg(feature = "tls")]
+            Self::Server(stream) => stream.flush(),
+        }
+    }
+}
+
 /// A DIMSE requestor for Verification, C-STORE, C-FIND, C-GET and C-MOVE.
 ///
 /// [`Scu::connect`] proposes the Verification context; [`Scu::connect_with_contexts`] proposes
 /// arbitrary presentation contexts, such as a Storage SOP Class next to Verification.
 #[derive(Debug)]
 pub struct Scu {
-    stream: TcpStream,
+    stream: Stream,
     contexts: Vec<AcceptedContext>,
     max_pdu_length: usize,
     async_operations_window: Option<protocol::AsyncOperationsWindow>,
@@ -46,9 +113,20 @@ impl Scu {
         config: &ScuConfig,
         proposals: &[ContextProposal],
     ) -> Result<Self> {
-        let mut stream = TcpStream::connect(addr)?;
+        let stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(config.timeout)?;
         stream.set_write_timeout(config.timeout)?;
+        #[cfg(feature = "tls")]
+        let mut stream = match &config.tls {
+            Some(tls) => {
+                let server_name =
+                    rustls::pki_types::ServerName::IpAddress(stream.peer_addr()?.ip().into());
+                Stream::Client(Box::new(crate::tls::connect(stream, tls, server_name)?))
+            }
+            None => Stream::Plain(stream),
+        };
+        #[cfg(not(feature = "tls"))]
+        let mut stream = Stream::Plain(stream);
 
         write_pdu(
             &mut stream,
@@ -860,15 +938,22 @@ impl Scp {
 
     /// Accept one connection and serve its association.
     pub fn serve_one(&self) -> Result<()> {
-        let (mut stream, _) = self.listener.accept()?;
+        let (stream, _) = self.listener.accept()?;
         stream.set_read_timeout(self.config.timeout)?;
         stream.set_write_timeout(self.config.timeout)?;
+        #[cfg(feature = "tls")]
+        let mut stream = match &self.config.tls {
+            Some(tls) => Stream::Server(Box::new(crate::tls::accept(stream, tls)?)),
+            None => Stream::Plain(stream),
+        };
+        #[cfg(not(feature = "tls"))]
+        let mut stream = Stream::Plain(stream);
         serve_connection(&mut stream, &self.config, self.handler.as_ref())
     }
 }
 
 fn serve_connection(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
 ) -> Result<()> {
@@ -903,7 +988,7 @@ fn serve_connection(
 }
 
 fn serve_commands(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     accepted: &[AcceptedContext],
     handler: &dyn ScpHandler,
@@ -1211,7 +1296,7 @@ fn serve_commands(
     }
 }
 
-fn read_command_pdvs(stream: &mut TcpStream, mut pdvs: Vec<Pdv>) -> Result<(Vec<u8>, u8)> {
+fn read_command_pdvs(stream: &mut Stream, mut pdvs: Vec<Pdv>) -> Result<(Vec<u8>, u8)> {
     let mut command = Vec::new();
     let mut context_id = 0u8;
     loop {
@@ -1240,7 +1325,7 @@ fn read_command_pdvs(stream: &mut TcpStream, mut pdvs: Vec<Pdv>) -> Result<(Vec<
     }
 }
 
-fn read_data(stream: &mut TcpStream) -> Result<Vec<u8>> {
+fn read_data(stream: &mut Stream) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     loop {
         match read_pdu(stream)? {
@@ -1269,7 +1354,7 @@ fn read_data(stream: &mut TcpStream) -> Result<Vec<u8>> {
 }
 
 fn handle_find(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1336,7 +1421,7 @@ const CANCEL_POLL_TIMEOUT: Duration = Duration::from_millis(2);
 /// The read is given at most [`CANCEL_POLL_TIMEOUT`]. A timeout leaves the stream usable as
 /// long as no bytes had arrived; if data was arriving at the boundary the association is
 /// already ambiguous, and the error surfaces on the next read.
-fn poll_cancel(stream: &mut TcpStream, message_id: u16) -> Result<bool> {
+fn poll_cancel(stream: &mut Stream, message_id: u16) -> Result<bool> {
     let previous = stream.read_timeout()?;
     stream.set_read_timeout(Some(CANCEL_POLL_TIMEOUT))?;
     let pdu = read_pdu(stream);
@@ -1381,7 +1466,7 @@ fn poll_cancel(stream: &mut TcpStream, message_id: u16) -> Result<bool> {
 }
 
 fn handle_get(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1555,7 +1640,7 @@ fn handle_get(
 }
 
 fn handle_move(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1614,6 +1699,8 @@ fn handle_move(
         async_operations_window: None,
         sop_class_extended: Vec::new(),
         user_identity: None,
+        #[cfg(feature = "tls")]
+        tls: None,
     };
     let mut proposals: Vec<ContextProposal> = Vec::new();
     for instance in &attempt.instances {
@@ -1694,7 +1781,7 @@ struct StorageAction<'a> {
 }
 
 fn handle_storage_commitment(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1794,7 +1881,7 @@ fn commit_instances(
 }
 
 fn read_n_event_report_response(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     context_id: u8,
     message_id: u16,
 ) -> Result<u16> {
@@ -1843,7 +1930,7 @@ struct NRequest<'a> {
     kind: NRequestKind,
 }
 
-fn request_data(stream: &mut TcpStream, has_data: bool) -> Result<Vec<u8>> {
+fn request_data(stream: &mut Stream, has_data: bool) -> Result<Vec<u8>> {
     if has_data {
         read_data(stream)
     } else {
@@ -1852,7 +1939,7 @@ fn request_data(stream: &mut TcpStream, has_data: bool) -> Result<Vec<u8>> {
 }
 
 fn handle_n_request(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     config: &ScpConfig,
     handler: &dyn ScpHandler,
     accepted: &[AcceptedContext],
@@ -1991,12 +2078,7 @@ fn take_message_id(next: &mut u16) -> u16 {
     message_id
 }
 
-fn send_data(
-    stream: &mut TcpStream,
-    context_id: u8,
-    data: &[u8],
-    max_pdu_length: u32,
-) -> Result<()> {
+fn send_data(stream: &mut Stream, context_id: u8, data: &[u8], max_pdu_length: u32) -> Result<()> {
     for pdv in protocol::data_pdvs(data, max_pdu_length as usize, context_id) {
         write_pdu(stream, &Pdu::PData(vec![pdv]))?;
     }
@@ -2004,7 +2086,7 @@ fn send_data(
 }
 
 fn send_command(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     context_id: u8,
     command: &[u8],
     max_pdu_length: u32,
@@ -2029,15 +2111,15 @@ mod tests {
         CONTEXT_ACCEPTED, IMPLEMENTATION_CLASS_UID, IMPLEMENTATION_VERSION, MAX_PDU_LENGTH,
     };
 
-    fn peer_streams() -> (TcpStream, TcpStream) {
+    fn peer_streams() -> (Stream, Stream) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("address");
         let client = TcpStream::connect(addr).expect("connect");
         let (server, _) = listener.accept().expect("accept");
-        (server, client)
+        (Stream::Plain(server), Stream::Plain(client))
     }
 
-    fn write_command(stream: &mut TcpStream, command: &[u8]) {
+    fn write_command(stream: &mut Stream, command: &[u8]) {
         let pdvs = protocol::command_pdvs(command, MAX_PDU_LENGTH as usize, 1).expect("pdvs");
         write_pdu(stream, &Pdu::PData(pdvs)).expect("write");
     }
@@ -2085,7 +2167,7 @@ mod tests {
         ]
     }
 
-    fn run_get(server: TcpStream) -> Result<GetResult> {
+    fn run_get(server: Stream) -> Result<GetResult> {
         let mut server = server;
         let config = ScpConfig::default();
         let accepted = get_accepted();
@@ -2106,7 +2188,7 @@ mod tests {
         )
     }
 
-    fn get_then(peer: impl FnOnce(&mut TcpStream)) -> Result<GetResult> {
+    fn get_then(peer: impl FnOnce(&mut Stream)) -> Result<GetResult> {
         let (server, mut client) = peer_streams();
         let thread = std::thread::spawn(move || run_get(server));
         let _ = read_pdu(&mut client).expect("store command");
@@ -2337,15 +2419,16 @@ mod tests {
 
     fn fake_server<F>(handler: F) -> (SocketAddr, std::thread::JoinHandle<()>)
     where
-        F: FnOnce(&mut TcpStream) + Send + 'static,
+        F: FnOnce(&mut Stream) + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("address");
         let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
+            let (stream, _) = listener.accept().expect("accept");
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("timeout");
+            let mut stream = Stream::Plain(stream);
             handler(&mut stream);
         });
         (addr, handle)
@@ -2563,7 +2646,7 @@ mod tests {
         Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate")
     }
 
-    fn get_setup(stream: &mut TcpStream) -> u16 {
+    fn get_setup(stream: &mut Stream) -> u16 {
         let _ = read_pdu(stream).expect("association request");
         write_pdu(
             stream,
@@ -2607,7 +2690,7 @@ mod tests {
         dimse::get_response("1.2.3", message_id, status, 0, 0, 0).expect("get response")
     }
 
-    fn send_command_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+    fn send_command_set(stream: &mut Stream, context_id: u8, data: Vec<u8>) {
         write_pdu(
             stream,
             &Pdu::PData(vec![Pdv {
@@ -2620,7 +2703,7 @@ mod tests {
         .expect("command");
     }
 
-    fn send_data_set(stream: &mut TcpStream, context_id: u8, data: Vec<u8>) {
+    fn send_data_set(stream: &mut Stream, context_id: u8, data: Vec<u8>) {
         write_pdu(
             stream,
             &Pdu::PData(vec![Pdv {
