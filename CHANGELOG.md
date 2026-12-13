@@ -66,6 +66,9 @@
 
 - Workspace members now live under `crates/` (`crates/dcm4rs`, `crates/dcm4rs-cli`,
   `crates/dcm4rs-net`); package names and published artifacts are unchanged.
+- `dcm4rs-net`'s protocol layer is split into `pdu/`, `dimse/` and `protocol/` module
+  directories, one file per concern, instead of three files of up to 1,800 lines. The public API
+  and every `crate::pdu` / `crate::dimse` / `crate::protocol` path are unchanged.
 - The sequence-nesting and inflation limits now report `Error::LimitExceeded` instead of
   `Error::InvalidData`; code matching the old variant must follow.
 
