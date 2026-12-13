@@ -670,6 +670,81 @@ impl AsyncScu {
         .await
     }
 
+    /// Create a Basic Film Session and return its SOP Instance UID.
+    pub async fn create_film_session(&mut self, session: &protocol::FilmSession) -> Result<String> {
+        let sop_instance = generate_uid()?;
+        let response = self
+            .n_create(
+                protocol::BASIC_FILM_SESSION_SOP_CLASS,
+                sop_instance.as_str(),
+                &session.to_dataset(),
+            )
+            .await?;
+        protocol::check_print_response("Basic Film Session N-CREATE", &response)?;
+        Ok(sop_instance.as_str().to_owned())
+    }
+
+    /// Create a Basic Film Box under a film session.
+    ///
+    /// Returns the film box SOP Instance UID and the image box UIDs the provider created.
+    pub async fn create_film_box(
+        &mut self,
+        session_uid: &str,
+        film_box: &protocol::FilmBox,
+    ) -> Result<(String, Vec<String>)> {
+        let sop_instance = generate_uid()?;
+        let response = self
+            .n_create(
+                protocol::BASIC_FILM_BOX_SOP_CLASS,
+                sop_instance.as_str(),
+                &film_box.to_dataset(session_uid)?,
+            )
+            .await?;
+        protocol::check_print_response("Basic Film Box N-CREATE", &response)?;
+        let image_boxes = match response.dataset.as_ref() {
+            Some(dataset) => protocol::image_box_uids(dataset)?,
+            None => Vec::new(),
+        };
+        Ok((sop_instance.as_str().to_owned(), image_boxes))
+    }
+
+    /// Set a Basic Grayscale Image Box's attributes and pixels.
+    pub async fn set_grayscale_image_box(
+        &mut self,
+        image_box_uid: &str,
+        image_box: &protocol::GrayscaleImageBox,
+    ) -> Result<NResponse> {
+        self.n_set(
+            protocol::BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
+            image_box_uid,
+            &image_box.to_dataset(),
+        )
+        .await
+    }
+
+    /// Print a film box (N-ACTION, action type 1).
+    pub async fn print_film_box(&mut self, film_box_uid: &str) -> Result<NResponse> {
+        self.n_action(
+            protocol::BASIC_FILM_BOX_SOP_CLASS,
+            film_box_uid,
+            1,
+            &DataSet::new(),
+        )
+        .await
+    }
+
+    /// Delete a Basic Film Box.
+    pub async fn delete_film_box(&mut self, film_box_uid: &str) -> Result<u16> {
+        self.n_delete(protocol::BASIC_FILM_BOX_SOP_CLASS, film_box_uid)
+            .await
+    }
+
+    /// Delete a Basic Film Session.
+    pub async fn delete_film_session(&mut self, session_uid: &str) -> Result<u16> {
+        self.n_delete(protocol::BASIC_FILM_SESSION_SOP_CLASS, session_uid)
+            .await
+    }
+
     async fn read_n_response(
         &mut self,
         context_id: u8,

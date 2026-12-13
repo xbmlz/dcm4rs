@@ -7,6 +7,7 @@ mod handler;
 mod identity;
 mod instance_availability;
 mod messages;
+mod print;
 mod storage_commitment;
 
 use std::time::Duration;
@@ -31,6 +32,12 @@ pub use instance_availability::{
     SeriesAvailability, StudyAvailability, INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
 };
 pub(crate) use messages::*;
+pub(crate) use print::check_print_response;
+pub use print::{
+    image_box_uids, FilmBox, FilmOrientation, FilmSession, GrayscaleImage, GrayscaleImageBox,
+    MagnificationType, Polarity, PrintPriority, BASIC_FILM_BOX_SOP_CLASS,
+    BASIC_FILM_SESSION_SOP_CLASS, BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
+};
 pub(crate) use storage_commitment::*;
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";
