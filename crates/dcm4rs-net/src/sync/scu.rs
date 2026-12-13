@@ -625,6 +625,23 @@ impl Scu {
         )
     }
 
+    /// Send an Instance Availability Notification and return the response status.
+    ///
+    /// The association must propose the Instance Availability Notification SOP Class; the
+    /// requestor generates the notification's SOP Instance UID.
+    pub fn notify_instance_availability(
+        &mut self,
+        notification: &protocol::InstanceAvailabilityNotification,
+    ) -> Result<NResponse> {
+        let dataset = notification.to_dataset()?;
+        let sop_instance = generate_uid()?;
+        self.n_create(
+            protocol::INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
+            sop_instance.as_str(),
+            &dataset,
+        )
+    }
+
     fn read_n_response(
         &mut self,
         context_id: u8,

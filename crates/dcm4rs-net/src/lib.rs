@@ -38,12 +38,14 @@ mod asynchronous;
 pub use error::{Error, Result};
 pub use protocol::{
     AcceptedContext, AsyncOperationsWindow, ContextProposal, Continue, FindRequest, GetInstance,
-    GetRequest, GetResult, MoveAttempt, MoveRequest, MoveResult, NActionRequest, NCreateRequest,
-    NDeleteRequest, NEventReportRequest, NGetRequest, NResponse, NSetRequest, ScpConfig,
-    ScpHandler, ScuConfig, SopClassExtendedNegotiation, StorageCommitmentFailure,
-    StorageCommitmentItem, StorageCommitmentRequest, StorageCommitmentResult, StoreRequest,
-    StoreResponse, UserIdentity, UserIdentityRequest, UserIdentityResponse, MPPS_SOP_CLASS,
-    STORAGE_COMMITMENT_PUSH_MODEL,
+    GetRequest, GetResult, InstanceAvailability, InstanceAvailabilityItem,
+    InstanceAvailabilityNotification, MoveAttempt, MoveRequest, MoveResult, NActionRequest,
+    NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest, NResponse, NSetRequest,
+    ScpConfig, ScpHandler, ScuConfig, SeriesAvailability, SopClassExtendedNegotiation,
+    StorageCommitmentFailure, StorageCommitmentItem, StorageCommitmentRequest,
+    StorageCommitmentResult, StoreRequest, StoreResponse, StudyAvailability, UserIdentity,
+    UserIdentityRequest, UserIdentityResponse, INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
+    MPPS_SOP_CLASS, STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
 
