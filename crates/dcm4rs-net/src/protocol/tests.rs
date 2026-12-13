@@ -674,3 +674,19 @@ fn instance_availability_rejects_an_unknown_value() {
 fn instance_availability_requires_the_studies_sequence() {
     assert!(InstanceAvailabilityNotification::from_dataset(&DataSet::new()).is_err());
 }
+
+#[test]
+fn instance_availability_values_round_trip() {
+    for (availability, code) in [
+        (InstanceAvailability::Online, "ONLINE"),
+        (InstanceAvailability::Nearline, "NEARLINE"),
+        (InstanceAvailability::Offline, "OFFLINE"),
+        (InstanceAvailability::Unavailable, "UNAVAILABLE"),
+    ] {
+        assert_eq!(availability.code(), code);
+        assert_eq!(
+            InstanceAvailability::parse(code).expect("parse"),
+            availability
+        );
+    }
+}
