@@ -36,7 +36,7 @@ impl UserIdentity {
     }
 }
 
-/// The requestor's identity as delivered to a [`ScpHandler`].
+/// The requestor's identity as delivered to a [`ScpHandler`](crate::ScpHandler).
 #[derive(Clone, Copy, Debug)]
 pub struct UserIdentityRequest<'a> {
     /// User Identity Type: 1 username, 2 username and password, 3 Kerberos, 4 SAML,

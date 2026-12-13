@@ -430,7 +430,7 @@ impl AsyncScu {
 
     /// Send N-ACTION-RQ for a Storage Commitment request and wait for the N-EVENT-REPORT.
     ///
-    /// The association must propose [`STORAGE_COMMITMENT_PUSH_MODEL`] with both roles, such as
+    /// The association must propose [`STORAGE_COMMITMENT_PUSH_MODEL`](crate::STORAGE_COMMITMENT_PUSH_MODEL) with both roles, such as
     /// `ContextProposal::new_with_roles(id, STORAGE_COMMITMENT_PUSH_MODEL, &[...], true, true)`,
     /// so the provider can answer on the same association.
     pub async fn storage_commitment(
