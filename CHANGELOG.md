@@ -69,6 +69,10 @@
 - `dcm4rs-net`'s protocol layer is split into `pdu/`, `dimse/` and `protocol/` module
   directories, one file per concern, instead of three files of up to 1,800 lines. The public API
   and every `crate::pdu` / `crate::dimse` / `crate::protocol` path are unchanged.
+- `dcm4rs-net`'s blocking and Tokio transports are split the same way into `sync/` and
+  `asynchronous/` directories (`stream`, `scu`, `scp`, `serve`, `session`, `services/*` and
+  `tests`), so no source file in the package is over a thousand lines. The public API is
+  unchanged.
 - The sequence-nesting and inflation limits now report `Error::LimitExceeded` instead of
   `Error::InvalidData`; code matching the old variant must follow.
 
