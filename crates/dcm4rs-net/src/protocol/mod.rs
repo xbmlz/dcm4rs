@@ -1,10 +1,11 @@
 //! Association configuration, negotiation and DIMSE request and response types.
 
 mod association;
-mod codec;
 mod config;
+mod dataset;
 mod handler;
 mod identity;
+mod messages;
 mod storage_commitment;
 
 use std::time::Duration;
@@ -20,10 +21,11 @@ use crate::pdu::{
 };
 
 pub(crate) use association::*;
-pub(crate) use codec::*;
 pub use config::*;
+pub(crate) use dataset::*;
 pub use handler::*;
 pub use identity::*;
+pub(crate) use messages::*;
 pub(crate) use storage_commitment::*;
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";

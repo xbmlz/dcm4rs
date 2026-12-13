@@ -572,3 +572,50 @@ fn command_pdvs_marks_the_last_fragment() {
     assert!(pdvs[0].last);
     assert!(pdvs[0].command);
 }
+
+fn pixel_image() -> DataSet {
+    let mut image = DataSet::new();
+    image.set_string(
+        Tag::new(0x0008, 0x0016),
+        Vr::Ui,
+        dimse::VERIFICATION_SOP_CLASS,
+    );
+    image.set_string(Tag::new(0x0008, 0x0018), Vr::Ui, "1.2.3");
+    image.set_u16(Tag::new(0x0028, 0x0002), 1);
+    image.set_string(Tag::new(0x0028, 0x0004), Vr::Cs, "MONOCHROME2");
+    image.set_u16(Tag::new(0x0028, 0x0010), 2);
+    image.set_u16(Tag::new(0x0028, 0x0011), 2);
+    image.set_u16(Tag::new(0x0028, 0x0100), 8);
+    image.set_u16(Tag::new(0x0028, 0x0101), 8);
+    image.set_u16(Tag::new(0x0028, 0x0102), 7);
+    image.set_u16(Tag::new(0x0028, 0x0103), 0);
+    let _ = image.set(
+        Tag::new(0x7fe0, 0x0010),
+        Vr::Ob,
+        dcm4rs::Value::from_bytes(vec![1u8, 2, 3, 4]),
+    );
+    image
+}
+
+#[test]
+fn a_data_set_is_compressed_to_j2k() {
+    let syntax = TransferSyntax::Encapsulated("1.2.840.10008.1.2.4.90");
+    let bytes = encode_dataset(&pixel_image(), syntax).expect("encode");
+    let read = DataSet::read(&bytes, syntax).expect("read");
+    assert!(!read.encapsulated_frames().expect("frames").is_empty());
+}
+
+#[test]
+fn a_data_set_is_compressed_to_jxl() {
+    let syntax = TransferSyntax::Encapsulated("1.2.840.10008.1.2.4.110");
+    let bytes = encode_dataset(&pixel_image(), syntax).expect("encode");
+    let read = DataSet::read(&bytes, syntax).expect("read");
+    assert!(!read.encapsulated_frames().expect("frames").is_empty());
+}
+
+#[test]
+fn an_unproducible_encapsulated_syntax_is_rejected() {
+    let error = encode_dataset(&pixel_image(), TransferSyntax::Encapsulated("1.2.3"))
+        .expect_err("unsupported");
+    assert!(error.to_string().contains("cannot produce"));
+}
