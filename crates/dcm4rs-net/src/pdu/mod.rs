@@ -1,13 +1,13 @@
 //! PDU encoding and decoding (PS3.8 Sections 7 and 9).
 
-mod associate;
+mod association;
 mod data;
 
 use std::io::{Read, Write};
 
 use crate::error::{Error, Result};
 
-pub(crate) use associate::*;
+pub(crate) use association::*;
 pub(crate) use data::*;
 
 const A_ASSOCIATE_RQ: u8 = 0x01;

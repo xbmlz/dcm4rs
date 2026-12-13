@@ -73,6 +73,10 @@
   `asynchronous/` directories (`stream`, `scu`, `scp`, `serve`, `session`, `services/*` and
   `tests`), so no source file in the package is over a thousand lines. The public API is
   unchanged.
+- `dcm4rs-net`'s module files now have descriptive names: `pdu/association.rs`,
+  `dimse/c_commands.rs` and `dimse/n_commands.rs` (the DIMSE-C and DIMSE-N command sets) and
+  `protocol/identity.rs` (the user identity and extended negotiation types). The public API is
+  unchanged.
 - The sequence-nesting and inflation limits now report `Error::LimitExceeded` instead of
   `Error::InvalidData`; code matching the old variant must follow.
 

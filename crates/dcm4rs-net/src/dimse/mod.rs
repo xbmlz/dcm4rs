@@ -5,11 +5,11 @@ use dcm4rs::{DataSet, Tag, TransferSyntax, Value, Vr};
 
 use crate::error::{Error, Result};
 
-mod c_services;
-mod n_services;
+mod c_commands;
+mod n_commands;
 
-pub(crate) use c_services::*;
-pub(crate) use n_services::*;
+pub(crate) use c_commands::*;
+pub(crate) use n_commands::*;
 
 /// Verification SOP Class (`1.2.840.10008.5.1.4.1.1.1`).
 pub(crate) const VERIFICATION_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1";

@@ -4,7 +4,7 @@ mod association;
 mod codec;
 mod config;
 mod handler;
-mod negotiation;
+mod identity;
 mod storage_commitment;
 
 use std::time::Duration;
@@ -23,7 +23,7 @@ pub(crate) use association::*;
 pub(crate) use codec::*;
 pub use config::*;
 pub use handler::*;
-pub use negotiation::*;
+pub use identity::*;
 pub(crate) use storage_commitment::*;
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";
