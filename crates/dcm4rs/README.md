@@ -36,8 +36,14 @@ JPEG; the remaining codecs are opt-in:
 | `pixel-jpegls` | no | JPEG-LS lossless and near-lossless via `charls` (needs CMake and a C++ toolchain) |
 | `pixel-j2k` | no | JPEG 2000 / HTJ2K via `jpeg2k` with the pure-Rust `openjp2` port |
 | `pixel-jxl` | no | JPEG XL decoding via `jxl-oxide`, encoding via `zune-jpegxl` |
+| `sr` | no | the PS3.16 coding concepts (`dcm4rs::sr`), about 5.8 MB of generated tables |
 
-JPEG Lossless (Process 14 and Selection Value 1) and RLE Lossless need no feature.
+JPEG Lossless (Process 14 and Selection Value 1) and RLE Lossless need no feature. The `sr`
+dictionaries are most of the library's compile time, so they are opt in:
+
+```toml
+dcm4rs = { version = "0.5", features = ["sr"] }
+```
 
 ## Data sets
 

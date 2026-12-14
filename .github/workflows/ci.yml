@@ -65,6 +65,8 @@ jobs:
             args: "--features pixel-j2k"
           - name: pixel-jxl
             args: "--features pixel-jxl"
+          - name: sr
+            args: "--features sr"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
