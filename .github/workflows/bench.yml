@@ -24,7 +24,18 @@ jobs:
         run: >
           cargo bench -p dcm4rs --bench lookup --features sr --
           --output-format bencher | tee output.txt
+      # The first run has no stored result to compare with, and the action fetches the branch
+      # before it can compare, so a pull request waits until a push to main has stored one.
+      - name: Check for a stored baseline
+        id: baseline
+        run: |
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Compare with the last run
+        if: steps.baseline.outputs.exists == 'true' || github.event_name == 'push'
         uses: benchmark-action/github-action-benchmark@v1
         with:
           tool: cargo
