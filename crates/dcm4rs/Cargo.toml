@@ -44,3 +44,7 @@ oxiarc-jpeg = "0.4"
 [[bench]]
 name = "io"
 harness = false
+
+[[bench]]
+name = "lookup"
+harness = false
