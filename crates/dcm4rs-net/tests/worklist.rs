@@ -73,7 +73,9 @@ fn a_worklist_query_collects_every_response() {
 #[test]
 fn a_worklist_query_can_stop_after_the_first_response() {
     let handler = Arc::new(WorklistHandler {
-        responses: vec![response("FIRST^PATIENT"), response("SECOND^PATIENT")],
+        responses: (0..200)
+            .map(|index| response(&format!("PATIENT{index}")))
+            .collect(),
     });
     let scp = Scp::bind_with("127.0.0.1:0", ScpConfig::default(), handler).expect("bind");
     let addr = scp.local_addr().expect("address");
@@ -81,10 +83,15 @@ fn a_worklist_query_can_stop_after_the_first_response() {
     let mut scu =
         Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals()).expect("associate");
 
+    let mut received = 0;
     let status = scu
-        .worklist_until(&DataSet::new(), |_| Ok(false))
+        .worklist_until(&DataSet::new(), |_| {
+            received += 1;
+            Ok(false)
+        })
         .expect("worklist");
     assert_eq!(status, 0xFE00);
+    assert!(received >= 1);
 
     scu.release().expect("release");
     server.join().expect("server").expect("serve");

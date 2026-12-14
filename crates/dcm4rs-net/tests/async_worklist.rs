@@ -76,7 +76,9 @@ async fn a_worklist_query_collects_every_response_async() {
 #[tokio::test]
 async fn a_worklist_query_can_stop_after_the_first_response_async() {
     let handler: Arc<dyn ScpHandler> = Arc::new(WorklistHandler {
-        responses: vec![response("FIRST^PATIENT"), response("SECOND^PATIENT")],
+        responses: (0..200)
+            .map(|index| response(&format!("PATIENT{index}")))
+            .collect(),
     });
     let scp = AsyncScp::bind_with("127.0.0.1:0", ScpConfig::default(), handler)
         .await
@@ -87,11 +89,16 @@ async fn a_worklist_query_can_stop_after_the_first_response_async() {
         .await
         .expect("associate");
 
+    let mut received = 0;
     let status = scu
-        .worklist_until(&DataSet::new(), |_| Ok(false))
+        .worklist_until(&DataSet::new(), |_| {
+            received += 1;
+            Ok(false)
+        })
         .await
         .expect("worklist");
     assert_eq!(status, 0xFE00);
+    assert!(received >= 1);
 
     scu.release().await.expect("release");
     task.await.expect("server").expect("serve");
