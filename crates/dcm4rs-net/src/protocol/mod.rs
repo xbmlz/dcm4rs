@@ -7,6 +7,7 @@ mod handler;
 mod identity;
 mod instance_availability;
 mod messages;
+mod non_patient_storage;
 mod print;
 mod query;
 mod storage_commitment;
@@ -33,6 +34,7 @@ pub use instance_availability::{
     SeriesAvailability, StudyAvailability, INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
 };
 pub(crate) use messages::*;
+pub use non_patient_storage::*;
 pub(crate) use print::check_print_response;
 pub use print::{
     image_box_uids, FilmBox, FilmOrientation, FilmSession, GrayscaleImage, GrayscaleImageBox,
