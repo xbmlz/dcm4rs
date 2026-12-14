@@ -45,6 +45,13 @@
 - `Overlay` decodes an Overlay Plane (`(60xx,3000)` Overlay Data, PS3.3 C.9.2 and C.9.3) into
   one byte per pixel, with the frames stored one after another. `DataSet::overlay(group)` and
   `Overlay::groups` find the planes of a data set, the way pydicom's `Dataset.overlay_array` does.
+- `dcm4rs` gains an `sr` module with the DICOM coding concepts of PS3.16, the equivalent of
+  pydicom's `pydicom.sr`: `Code` (with the SNOMED RT to CT equivalence of its equality),
+  `sr::code(scheme, keyword)`, `sr::keywords`, `sr::schemes`, `sr::context_group(id)`,
+  `sr::context_group_code(id, keyword)` and the SNOMED mappings. The concepts, 1442 context
+  groups and 8251 SNOMED mappings are generated from the DICOM FHIR value sets and PS3.16
+  chapters D and O by a new `cidgen` binary, which follows pydicom's generator including its
+  keyword rules and overrides. See `data/README.md` to regenerate.
 - A CI job that checks the workspace on the declared MSRV.
 - Fuzz targets for the file/data-set parsers and for encapsulated Pixel Data framing, run on
   nightly in CI; see `fuzz/`.
