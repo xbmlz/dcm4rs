@@ -76,7 +76,7 @@ async fn a_worklist_query_collects_every_response_async() {
 #[tokio::test]
 async fn a_worklist_query_can_stop_after_the_first_response_async() {
     let handler: Arc<dyn ScpHandler> = Arc::new(WorklistHandler {
-        responses: (0..200)
+        responses: (0..1000)
             .map(|index| response(&format!("PATIENT{index}")))
             .collect(),
     });

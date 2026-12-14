@@ -73,7 +73,7 @@ fn a_worklist_query_collects_every_response() {
 #[test]
 fn a_worklist_query_can_stop_after_the_first_response() {
     let handler = Arc::new(WorklistHandler {
-        responses: (0..200)
+        responses: (0..1000)
             .map(|index| response(&format!("PATIENT{index}")))
             .collect(),
     });
