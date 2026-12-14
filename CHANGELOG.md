@@ -70,6 +70,9 @@
   and `Scu::create_film_session`, `create_film_box`, `set_grayscale_image_box`,
   `print_film_box`, `delete_film_box` and `delete_film_session` (plus the `AsyncScu`
   counterparts) drive the grayscale print flow.
+- `dcm4rs-net` adds a Modality Worklist convenience: the `MODALITY_WORKLIST_SOP_CLASS` constant
+  and `Scu::worklist` / `Scu::worklist_until` (plus the `AsyncScu` counterparts), which query the
+  Modality Worklist Information Model - FIND SOP Class.
 
 ### Changed
 

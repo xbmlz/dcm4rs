@@ -8,6 +8,7 @@ mod identity;
 mod instance_availability;
 mod messages;
 mod print;
+mod query;
 mod storage_commitment;
 
 use std::time::Duration;
@@ -38,6 +39,7 @@ pub use print::{
     MagnificationType, Polarity, PrintPriority, BASIC_FILM_BOX_SOP_CLASS,
     BASIC_FILM_SESSION_SOP_CLASS, BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
 };
+pub use query::*;
 pub(crate) use storage_commitment::*;
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";

@@ -162,6 +162,22 @@ impl Scu {
         self.find_core(sop_class, query, keep_going)
     }
 
+    /// Query the Modality Worklist and return the final status.
+    pub fn worklist<F>(&mut self, query: &DataSet, on_response: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<()>,
+    {
+        self.find(protocol::MODALITY_WORKLIST_SOP_CLASS, query, on_response)
+    }
+
+    /// Query the Modality Worklist, stopping when the callback returns `false`.
+    pub fn worklist_until<F>(&mut self, query: &DataSet, keep_going: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<bool>,
+    {
+        self.find_until(protocol::MODALITY_WORKLIST_SOP_CLASS, query, keep_going)
+    }
+
     fn find_core<F>(&mut self, sop_class: &str, query: &DataSet, mut keep_going: F) -> Result<u16>
     where
         F: FnMut(&DataSet) -> Result<bool>,

@@ -47,7 +47,8 @@ pub use protocol::{
     StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
     StudyAvailability, UserIdentity, UserIdentityRequest, UserIdentityResponse,
     BASIC_FILM_BOX_SOP_CLASS, BASIC_FILM_SESSION_SOP_CLASS, BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
-    INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS, MPPS_SOP_CLASS, STORAGE_COMMITMENT_PUSH_MODEL,
+    INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS, MODALITY_WORKLIST_SOP_CLASS, MPPS_SOP_CLASS,
+    STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
 
