@@ -73,6 +73,12 @@
 - `dcm4rs-net` adds a Modality Worklist convenience: the `MODALITY_WORKLIST_SOP_CLASS` constant
   and `Scu::worklist` / `Scu::worklist_until` (plus the `AsyncScu` counterparts), which query the
   Modality Worklist Information Model - FIND SOP Class.
+- `dcm4rs-net` adds the Relevant Patient Information Query SOP Classes: the
+  `GENERAL_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS`,
+  `BREAST_IMAGING_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS` and
+  `CARDIAC_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS` constants and
+  `Scu::relevant_patient_information` / `relevant_patient_information_until` (plus the `AsyncScu`
+  counterparts).
 
 ### Changed
 
