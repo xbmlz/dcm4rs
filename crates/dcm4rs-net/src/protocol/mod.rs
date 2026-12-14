@@ -11,6 +11,7 @@ mod non_patient_storage;
 mod print;
 mod query;
 mod storage_commitment;
+mod unified_procedure_step;
 
 use std::time::Duration;
 
@@ -43,6 +44,7 @@ pub use print::{
 };
 pub use query::*;
 pub(crate) use storage_commitment::*;
+pub use unified_procedure_step::*;
 
 pub(crate) const APPLICATION_CONTEXT: &str = "1.2.840.10008.3.1.1.1";
 pub(crate) const IMPLEMENTATION_CLASS_UID: &str = "2.25.101434506383359568524238503030854870362";
