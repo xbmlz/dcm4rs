@@ -143,20 +143,22 @@ pub fn expand_ybr422(frame: &[u8], number_of_frames: usize) -> Result<Vec<u8>> {
     Ok(expanded)
 }
 
-/// Expand bit-packed data to one byte per bit, most significant bit first.
+/// Expand bit-packed data to one byte per bit, least significant bit first.
 ///
+/// PS3.5 8.1.2: "the first bit of an Overlay Plane is encoded in the least significant bit,
+/// immediately followed by the next bit of the Overlay Plane in the next most significant bit."
 /// This is pydicom's `unpack_bits`, needed for Overlay Data and other one-bit-per-pixel values.
 pub fn unpack_bits(packed: &[u8]) -> Vec<u8> {
     let mut bits = Vec::with_capacity(packed.len() * 8);
     for byte in packed {
-        for shift in (0..8).rev() {
+        for shift in 0..8 {
             bits.push((byte >> shift) & 1);
         }
     }
     bits
 }
 
-/// Pack one byte per bit into the most significant bit first.
+/// Pack one byte per bit, least significant bit first.
 ///
 /// Every value must be `0` or `1`; the padding bits of the last byte are zero.
 pub fn pack_bits(bits: &[u8]) -> Result<Vec<u8>> {
@@ -168,7 +170,7 @@ pub fn pack_bits(bits: &[u8]) -> Result<Vec<u8>> {
     let mut packed = vec![0u8; bits.len().div_ceil(8)];
     for (index, bit) in bits.iter().enumerate() {
         if *bit == 1 {
-            packed[index / 8] |= 1 << (7 - index % 8);
+            packed[index / 8] |= 1 << (index % 8);
         }
     }
     Ok(packed)
@@ -492,9 +494,18 @@ mod tests {
     fn bits_survive_a_pack_unpack_round_trip() {
         let bits = [1u8, 0, 1, 1, 0, 0, 1, 0, 1];
         let packed = pack_bits(&bits).unwrap();
-        assert_eq!(packed, [0b1011_0010, 0b1000_0000]);
+        // The first bit is the least significant bit of the first byte (PS3.5 8.1.2).
+        assert_eq!(packed, [0b0100_1101, 0b0000_0001]);
         assert_eq!(unpack_bits(&packed)[..bits.len()], bits);
         assert!(pack_bits(&[2]).is_err());
+    }
+
+    #[test]
+    fn the_first_bit_is_the_least_significant_one() {
+        // pydicom's reference table: one byte with only bit 0 set unpacks to the first pixel.
+        assert_eq!(unpack_bits(&[0x01]), [1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(unpack_bits(&[0x80]), [0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(pack_bits(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap(), [0x01]);
     }
 
     #[test]

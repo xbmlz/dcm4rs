@@ -42,8 +42,8 @@ impl<'a> DirectoryRecord<'a> {
     /// `(0004,1500)` Referenced File ID, its components joined by `\`.
     ///
     /// The attribute is multi-valued, one component per path segment, so it is read through
-    /// [`Element::string_values`] rather than [`Element::string`], which would report the first
-    /// component alone.
+    /// [`Element::string_values`](crate::Element::string_values) rather than
+    /// [`Element::string`](crate::Element::string), which would report the first component alone.
     pub fn referenced_file(&self) -> Result<Option<String>> {
         match self.dataset.get(tags::REFERENCED_FILE_ID) {
             Some(element) => Ok(Some(element.string_values()?.join("\\"))),

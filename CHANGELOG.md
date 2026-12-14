@@ -42,6 +42,9 @@
   sides, and the handshake is bounded by the association timeout.
 - Criterion benchmarks for reading, writing and iterating frames:
   `cargo bench -p dcm4rs --bench io`.
+- `Overlay` decodes an Overlay Plane (`(60xx,3000)` Overlay Data, PS3.3 C.9.2 and C.9.3) into
+  one byte per pixel, with the frames stored one after another. `DataSet::overlay(group)` and
+  `Overlay::groups` find the planes of a data set, the way pydicom's `Dataset.overlay_array` does.
 - A CI job that checks the workspace on the declared MSRV.
 - Fuzz targets for the file/data-set parsers and for encapsulated Pixel Data framing, run on
   nightly in CI; see `fuzz/`.
@@ -93,6 +96,11 @@
 
 ### Changed
 
+- `pixels::unpack_bits` and `pixels::pack_bits` now work least significant bit first, as PS3.5
+  8.1.2 requires for Overlay Data and as pydicom's `unpack_bits` / `pack_bits` do. The first value
+  was previously the most significant bit of each byte, so bit-packed data read with the old
+  functions came out with every byte's bits reversed; callers that unpack with one function and
+  pack with the other are unaffected.
 - Workspace members now live under `crates/` (`crates/dcm4rs`, `crates/dcm4rs-cli`,
   `crates/dcm4rs-net`); package names and published artifacts are unchanged.
 - `dcm4rs-net`'s protocol layer is split into `pdu/`, `dimse/` and `protocol/` module
