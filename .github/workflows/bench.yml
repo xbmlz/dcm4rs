@@ -1,0 +1,39 @@
+name: Bench
+
+# Guards the lookup and File-set benchmarks against regressions: every run is compared with the
+# last result stored on the `gh-pages` branch, and a pull request that makes one of them more than
+# 50% slower fails with a comment on the pull request. The threshold is loose on purpose — shared
+# runners vary by tens of percent — so it catches a real regression rather than noise.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the benchmarks
+        run: >
+          cargo bench -p dcm4rs --bench lookup --features sr --
+          --output-format bencher | tee output.txt
+      - name: Compare with the last run
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          tool: cargo
+          output-file-path: output.txt
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          # Only the runs on main become the baseline; a pull request is compared against it.
+          auto-push: ${{ github.event_name == 'push' }}
+          alert-threshold: "150%"
+          comment-on-alert: true
+          fail-on-alert: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench

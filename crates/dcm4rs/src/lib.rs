@@ -60,6 +60,7 @@ pub mod fileset;
 pub mod mpeg;
 pub mod overlay;
 pub mod pixels;
+#[cfg(feature = "sr")]
 pub mod sr;
 pub mod uid;
 pub mod valuerep;
@@ -81,6 +82,7 @@ pub use private_block::PrivateBlock;
 pub use private_dict::PrivateDictionary;
 pub use read_options::ReadOptions;
 pub use reader::DeferredElement;
+#[cfg(feature = "sr")]
 pub use sr::Code;
 pub use tag::Tag;
 pub use transfer_syntax::TransferSyntax;

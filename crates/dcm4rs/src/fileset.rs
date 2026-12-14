@@ -262,6 +262,8 @@ pub struct FileSetInstance {
     /// The instance itself.
     pub file: DicomFile,
     stage: Stage,
+    /// Whether the next write would store this instance under a different File ID.
+    moving: bool,
     /// The records supplied to [`FileSet::add_custom`], highest level first.
     custom_records: Option<Vec<DataSet>>,
 }
@@ -296,9 +298,19 @@ impl FileSetInstance {
         self.stage == Stage::Removal
     }
 
+    /// Whether a write would store the instance under a different File ID, as pydicom's
+    /// `for_moving`.
+    ///
+    /// A File-set numbers its instances as it writes them, so adding, removing or reordering one
+    /// can move the ones after it. The flag is false for an instance that is only being added:
+    /// it has no stored File ID to move from.
+    pub fn for_moving(&self) -> bool {
+        self.moving && self.stage != Stage::Addition
+    }
+
     /// Whether the instance is staged for a change.
     pub fn is_staged(&self) -> bool {
-        self.stage != Stage::Committed
+        self.stage != Stage::Committed || self.for_moving()
     }
 }
 
@@ -371,6 +383,7 @@ impl FileSet {
             file_id: Vec::new(),
             file,
             stage: Stage::Addition,
+            moving: false,
             custom_records: None,
         });
         Ok(())
@@ -407,6 +420,7 @@ impl FileSet {
             file_id: Vec::new(),
             file,
             stage: Stage::Addition,
+            moving: false,
             custom_records: Some(records),
         });
         Ok(())
@@ -436,6 +450,22 @@ impl FileSet {
     /// Remove every instance, staged or not.
     pub fn clear(&mut self) {
         self.instances.clear();
+    }
+
+    /// Cancel every staged change: additions leave and removals come back, as if neither had
+    /// been asked for.
+    pub fn clear_staged(&mut self) {
+        self.instances.retain(|instance| !instance.for_addition());
+        for instance in &mut self.instances {
+            if instance.stage == Stage::Removal {
+                instance.stage = Stage::Committed;
+            }
+        }
+    }
+
+    /// Whether a write would change the File-set, as pydicom's `is_staged`.
+    pub fn is_staged(&self) -> bool {
+        self.instances.iter().any(|instance| instance.is_staged())
     }
 
     /// Build the DICOMDIR for the current instances, numbering the File IDs.
@@ -530,7 +560,7 @@ impl FileSet {
             let leaf_index = index_of(&mut leaves, &leaf_key);
 
             let single = single_level_record_type(dataset);
-            instance.file_id = match single {
+            let file_id = match single {
                 Some(record_type) => vec![file_id_component(record_type, leaf_index)],
                 None => vec![
                     file_id_component("PATIENT", patient_index),
@@ -539,6 +569,8 @@ impl FileSet {
                     file_id_component(leaf_record, leaf_index),
                 ],
             };
+            instance.moving = !instance.file_id.is_empty() && instance.file_id != file_id;
+            instance.file_id = file_id;
         }
     }
 
@@ -971,6 +1003,28 @@ mod tests {
         assert_eq!(set.len(), 1);
         assert!(!set.instances()[0].is_staged());
         assert_eq!(set.records().expect("records").len(), 1);
+    }
+
+    #[test]
+    fn clearing_staged_changes_keeps_the_file_set_as_it_was() {
+        let mut set = FileSet::new("SET");
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("add");
+        set.records().expect("records");
+        assert!(!set.is_staged());
+
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.6", "CT"))
+            .expect("add");
+        assert!(set.remove("1.2.3.4.5"));
+        assert!(set.is_staged());
+
+        // Cancelling the staged changes leaves the committed instance and drops the addition.
+        set.clear_staged();
+        assert!(!set.is_staged());
+        assert_eq!(set.len(), 1);
+        // The instance is back in the File-set, so removing it again stages a removal afresh.
+        assert!(set.remove("1.2.3.4.5"));
+        assert!(set.is_staged());
     }
 
     #[test]
