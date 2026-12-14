@@ -690,3 +690,168 @@ fn instance_availability_values_round_trip() {
         );
     }
 }
+
+#[test]
+fn print_attribute_lists_round_trip() {
+    let session = FilmSession {
+        copies: Some(2),
+        priority: Some(PrintPriority::High),
+        medium_type: Some("BLUE FILM".to_owned()),
+        destination: Some("MAGAZINE".to_owned()),
+        label: Some("QA".to_owned()),
+        memory_allocation: Some(512),
+    };
+    assert_eq!(
+        FilmSession::from_dataset(&session.to_dataset()).expect("session"),
+        session
+    );
+
+    let film_box = FilmBox {
+        image_display_format: "STANDARD\\1,1".to_owned(),
+        orientation: Some(FilmOrientation::Landscape),
+        size_id: Some("8INX10IN".to_owned()),
+        magnification: Some(MagnificationType::Cubic),
+        smoothing: Some("MEDIUM".to_owned()),
+        border_density: Some("BLACK".to_owned()),
+        empty_image_density: Some("WHITE".to_owned()),
+        min_density: Some(0),
+        max_density: Some(300),
+        trim: Some(true),
+        configuration_information: Some("FINAL".to_owned()),
+    };
+    let dataset = film_box.to_dataset("1.2.3").expect("dataset");
+    assert_eq!(FilmBox::from_dataset(&dataset).expect("film box"), film_box);
+
+    let image_box = GrayscaleImageBox {
+        position: 1,
+        polarity: Polarity::Reverse,
+        magnification: Some(MagnificationType::Replicate),
+        smoothing: Some("LOW".to_owned()),
+        image: GrayscaleImage {
+            rows: 2,
+            columns: 2,
+            bits_allocated: 8,
+            bits_stored: 8,
+            high_bit: 7,
+            pixel_representation: 0,
+            samples_per_pixel: 1,
+            photometric_interpretation: "MONOCHROME2".to_owned(),
+            pixel_data: vec![1, 2, 3, 4],
+        },
+    };
+    assert_eq!(
+        GrayscaleImageBox::from_dataset(&image_box.to_dataset()).expect("image box"),
+        image_box
+    );
+}
+
+#[test]
+fn a_film_box_needs_an_image_display_format() {
+    assert!(FilmBox::default().to_dataset("1.2.3").is_err());
+}
+
+#[test]
+fn image_box_uids_are_parsed_from_the_response() {
+    let mut item = DataSet::new();
+    item.set_string(
+        Tag::new(0x0008, 0x1150),
+        Vr::Ui,
+        BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
+    );
+    item.set_string(Tag::new(0x0008, 0x1155), Vr::Ui, "1.2.3.4");
+    let mut dataset = DataSet::new();
+    dataset.set_sequence(Tag::new(0x2010, 0x0510), vec![item]);
+    assert_eq!(
+        image_box_uids(&dataset).expect("uids"),
+        vec!["1.2.3.4".to_owned()]
+    );
+    assert!(image_box_uids(&DataSet::new()).expect("uids").is_empty());
+}
+
+#[test]
+fn print_enumerated_values_round_trip() {
+    for (priority, code) in [
+        (PrintPriority::High, "HIGH"),
+        (PrintPriority::Medium, "MED"),
+        (PrintPriority::Low, "LOW"),
+    ] {
+        assert_eq!(priority.code(), code);
+        assert_eq!(PrintPriority::parse(code).expect("parse"), priority);
+    }
+    for (orientation, code) in [
+        (FilmOrientation::Portrait, "PORTRAIT"),
+        (FilmOrientation::Landscape, "LANDSCAPE"),
+    ] {
+        assert_eq!(orientation.code(), code);
+        assert_eq!(FilmOrientation::parse(code).expect("parse"), orientation);
+    }
+    for (magnification, code) in [
+        (MagnificationType::Replicate, "REPLICATE"),
+        (MagnificationType::Bilinear, "BILINEAR"),
+        (MagnificationType::Cubic, "CUBIC"),
+    ] {
+        assert_eq!(magnification.code(), code);
+        assert_eq!(
+            MagnificationType::parse(code).expect("parse"),
+            magnification
+        );
+    }
+    for (polarity, code) in [(Polarity::Normal, "NORMAL"), (Polarity::Reverse, "REVERSE")] {
+        assert_eq!(polarity.code(), code);
+        assert_eq!(Polarity::parse(code).expect("parse"), polarity);
+    }
+    assert!(PrintPriority::parse("X").is_err());
+    assert!(FilmOrientation::parse("X").is_err());
+    assert!(MagnificationType::parse("X").is_err());
+    assert!(Polarity::parse("X").is_err());
+}
+
+#[test]
+fn print_attribute_lists_omit_absent_attributes() {
+    assert_eq!(
+        FilmSession::from_dataset(&DataSet::new()).expect("session"),
+        FilmSession::default()
+    );
+
+    let mut minimal_film_box = DataSet::new();
+    minimal_film_box.set_string(Tag::new(0x2010, 0x0010), Vr::St, "STANDARD\\1,1");
+    assert_eq!(
+        FilmBox::from_dataset(&minimal_film_box).expect("film box"),
+        FilmBox {
+            image_display_format: "STANDARD\\1,1".to_owned(),
+            ..FilmBox::default()
+        }
+    );
+
+    let mut image = DataSet::new();
+    image.set_u16(Tag::new(0x0028, 0x0002), 1);
+    image.set_string(Tag::new(0x0028, 0x0004), Vr::Cs, "MONOCHROME2");
+    image.set_u16(Tag::new(0x0028, 0x0010), 2);
+    image.set_u16(Tag::new(0x0028, 0x0011), 2);
+    image.set_u16(Tag::new(0x0028, 0x0100), 8);
+    image.set_u16(Tag::new(0x0028, 0x0101), 8);
+    image.set_u16(Tag::new(0x0028, 0x0102), 7);
+    image.set_u16(Tag::new(0x0028, 0x0103), 0);
+    let _ = image.set(
+        Tag::new(0x7fe0, 0x0010),
+        Vr::Ob,
+        dcm4rs::Value::from_bytes(vec![1, 2, 3, 4]),
+    );
+    let mut minimal_image_box = DataSet::new();
+    minimal_image_box.set_string(Tag::new(0x2020, 0x0010), Vr::Is, "1");
+    minimal_image_box.set_string(Tag::new(0x2020, 0x0020), Vr::Cs, "NORMAL");
+    minimal_image_box.set_sequence(Tag::new(0x2020, 0x0110), vec![image]);
+    let parsed = GrayscaleImageBox::from_dataset(&minimal_image_box).expect("image box");
+    assert_eq!(parsed.magnification, None);
+    assert_eq!(parsed.smoothing, None);
+}
+
+#[test]
+fn a_failed_print_response_is_reported() {
+    let response = NResponse {
+        status: 0x0107,
+        dataset: None,
+    };
+    let error = check_print_response("Basic Film Box N-CREATE", &response).expect_err("status");
+    assert!(error.to_string().contains("0x0107"));
+}

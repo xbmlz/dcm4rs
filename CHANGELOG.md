@@ -65,6 +65,11 @@
   `InstanceAvailabilityNotification` builds and parses the N-CREATE attribute list (studies,
   series, instances and their availability), and `Scu::notify_instance_availability` /
   `AsyncScu::notify_instance_availability` send it.
+- `dcm4rs-net` supports Print Management: `FilmSession`, `FilmBox` and `GrayscaleImageBox` build
+  and parse the Basic Film Session, Basic Film Box and Basic Grayscale Image Box attribute lists,
+  and `Scu::create_film_session`, `create_film_box`, `set_grayscale_image_box`,
+  `print_film_box`, `delete_film_box` and `delete_film_session` (plus the `AsyncScu`
+  counterparts) drive the grayscale print flow.
 
 ### Changed
 

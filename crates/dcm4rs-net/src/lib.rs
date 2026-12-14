@@ -37,15 +37,17 @@ mod asynchronous;
 
 pub use error::{Error, Result};
 pub use protocol::{
-    AcceptedContext, AsyncOperationsWindow, ContextProposal, Continue, FindRequest, GetInstance,
-    GetRequest, GetResult, InstanceAvailability, InstanceAvailabilityItem,
-    InstanceAvailabilityNotification, MoveAttempt, MoveRequest, MoveResult, NActionRequest,
-    NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest, NResponse, NSetRequest,
-    ScpConfig, ScpHandler, ScuConfig, SeriesAvailability, SopClassExtendedNegotiation,
-    StorageCommitmentFailure, StorageCommitmentItem, StorageCommitmentRequest,
-    StorageCommitmentResult, StoreRequest, StoreResponse, StudyAvailability, UserIdentity,
-    UserIdentityRequest, UserIdentityResponse, INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS,
-    MPPS_SOP_CLASS, STORAGE_COMMITMENT_PUSH_MODEL,
+    image_box_uids, AcceptedContext, AsyncOperationsWindow, ContextProposal, Continue, FilmBox,
+    FilmOrientation, FilmSession, FindRequest, GetInstance, GetRequest, GetResult, GrayscaleImage,
+    GrayscaleImageBox, InstanceAvailability, InstanceAvailabilityItem,
+    InstanceAvailabilityNotification, MagnificationType, MoveAttempt, MoveRequest, MoveResult,
+    NActionRequest, NCreateRequest, NDeleteRequest, NEventReportRequest, NGetRequest, NResponse,
+    NSetRequest, Polarity, PrintPriority, ScpConfig, ScpHandler, ScuConfig, SeriesAvailability,
+    SopClassExtendedNegotiation, StorageCommitmentFailure, StorageCommitmentItem,
+    StorageCommitmentRequest, StorageCommitmentResult, StoreRequest, StoreResponse,
+    StudyAvailability, UserIdentity, UserIdentityRequest, UserIdentityResponse,
+    BASIC_FILM_BOX_SOP_CLASS, BASIC_FILM_SESSION_SOP_CLASS, BASIC_GRAYSCALE_IMAGE_BOX_SOP_CLASS,
+    INSTANCE_AVAILABILITY_NOTIFICATION_SOP_CLASS, MPPS_SOP_CLASS, STORAGE_COMMITMENT_PUSH_MODEL,
 };
 pub use sync::{Scp, Scu};
 
