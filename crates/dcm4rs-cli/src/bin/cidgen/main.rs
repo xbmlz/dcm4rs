@@ -49,6 +49,7 @@ const FHIR_SYSTEM_TO_SCHEME: &[(&str, &str)] = &[
 ];
 
 /// One code of a keyword.
+#[derive(Debug)]
 struct Entry {
     meaning: String,
     cids: Vec<u16>,
@@ -1037,5 +1038,217 @@ mod tests {
             Some(10009)
         );
         assert_eq!(cid_number("not-a-cid"), None);
+    }
+
+    #[test]
+    fn json_objects_arrays_and_strings_are_read() {
+        let value = json::parse(
+            r#"{"id": "dicom-cid-7-Foo", "n": 1.5, "ok": true, "no": null,
+                "list": [1, "two", {"deep": "\\u00e9\\n"}]}"#,
+        )
+        .expect("json");
+        assert_eq!(
+            value.get("id").and_then(json::Json::as_str),
+            Some("dicom-cid-7-Foo")
+        );
+        assert_eq!(
+            value
+                .get("list")
+                .and_then(json::Json::as_array)
+                .map(<[_]>::len),
+            Some(3)
+        );
+        assert!(value.get("missing").is_none());
+
+        let escaped = json::parse("\"a\\\"b\\\\c\\/d\\te\\u00e9\\uD83D\\uDE00\"").expect("escaped");
+        assert_eq!(escaped.as_str(), Some("a\"b\\c/d\te\u{e9}\u{1F600}"));
+
+        let unicode = json::parse("\"héllo ☃\"").expect("unicode");
+        assert_eq!(unicode.as_str(), Some("héllo ☃"));
+    }
+
+    #[test]
+    fn malformed_json_is_rejected() {
+        for text in [
+            "",
+            "{} trailing",
+            "{",
+            "{\"a\" 1}",
+            "[1,]x",
+            "\"unterminated",
+            "\"bad \\q escape\"",
+            "\"\\u12\"",
+            "\"\\uD800\"",
+            "tru",
+            "@",
+        ] {
+            assert!(json::parse(text).is_err(), "accepted {text:?}");
+        }
+    }
+
+    #[test]
+    fn element_text_is_stripped_and_decoded() {
+        assert_eq!(text_of("<p>A <b>B</b></p>"), "A B");
+        assert_eq!(text_of("  &amp;&lt;&gt;&quot;&apos;  "), "&<>\"'");
+        // `&nbsp;` decodes to U+00A0, which the final trim drops as whitespace.
+        assert_eq!(text_of("&#38;&#x26;&nbsp;"), "&&");
+        assert_eq!(text_of("&unknown;"), "&unknown;");
+        assert_eq!(text_of("<p class=\"x > y\">z</p>"), "z");
+    }
+
+    #[test]
+    fn table_cells_and_paragraphs_are_extracted() {
+        let html = r#"<html><body><table><tbody>
+            <tr><td><p>first</p><p>last</p></td><td><p>second</p></td><td><p>third</p></td></tr>
+            <tr><td><p>r2c1</p></td><td><p>r2c2</p></td></tr>
+        </tbody></table></body></html>"#;
+        let rows = table_rows(html);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], vec!["first", "last"]);
+        assert_eq!(rows[0][2], vec!["third"]);
+        assert_eq!(rows[1][1], vec!["r2c2"]);
+        assert_eq!(paragraphs("<p>a</p><p>b</p>"), vec!["a", "b"]);
+        assert_eq!(
+            first_element("<x><tbody>inner</tbody></x>", "tbody"),
+            Some("inner")
+        );
+        assert_eq!(elements("<p>a</p><p>b</p>", "p"), vec!["a", "b"]);
+        assert!(table_rows("<html></html>").is_empty());
+    }
+
+    #[test]
+    fn the_dictionary_tables_are_read_in_pydicom_order() {
+        let dir = scratch_dir("tables");
+        let chapter_o = dir.join("o.html");
+        let chapter_d = dir.join("d.html");
+        fs::write(
+            &chapter_o,
+            "<body><table><tbody><tr><td><p>ignored</p><p>111002</p></td>\
+             <td><p>T-B7000</p></td><td><p>Parathyroid structure</p></td></tr>\
+             </tbody></table></body>",
+        )
+        .expect("write o");
+        fs::write(
+            &chapter_d,
+            "<body><table><tbody><tr><td><p>ANN</p></td><td><p>Annotation</p></td>\
+             <td><p>ignored</p></td><td><p>also ignored</p></td></tr></tbody></table></body>",
+        )
+        .expect("write d");
+
+        let snomed = read_table_o(chapter_o.to_str().expect("path")).expect("table o");
+        // The first cell's *last* paragraph is the name, the others take their first.
+        assert_eq!(
+            snomed,
+            vec![(
+                "111002".to_owned(),
+                "T-B7000".to_owned(),
+                "Parathyroid structure".to_owned()
+            )]
+        );
+        let dicom = read_table_d(chapter_d.to_str().expect("path")).expect("table d");
+        assert_eq!(dicom, vec![("ANN".to_owned(), "Annotation".to_owned())]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_data_set_is_processed_into_concepts_and_groups() {
+        let dir = scratch_dir("cids");
+        fs::write(
+            dir.join("ValueSet-dicom-cid-10-Drug.json"),
+            r#"{"id": "dicom-cid-10-Drug", "name": "Drug", "compose": {"include": [
+                {"system": "http://dicom.nema.org/resources/ontology/DCM",
+                 "concept": [{"code": "130290", "display": "Median"}]},
+                {"system": "http://snomed.info/sct",
+                 "concept": [{"code": "387362001", "display": "Epinephrine"}]}
+            ]}}"#,
+        )
+        .expect("write cid");
+        fs::write(dir.join("ignored.txt"), "not json").expect("write ignored");
+
+        let snomed = vec![(
+            "111002".to_owned(),
+            "T-B7000".to_owned(),
+            "Parathyroid structure".to_owned(),
+        )];
+        let dicom = vec![
+            ("130290".to_owned(), "Median".to_owned()),
+            ("...".to_owned(), "...".to_owned()),
+        ];
+        let (concepts, groups, names) =
+            process(dir.to_str().expect("path"), &snomed, &dicom).expect("process");
+
+        assert_eq!(names.get(&10).map(String::as_str), Some("Drug"));
+        assert_eq!(concepts["DCM"]["Median"]["130290"].meaning, "Median");
+        assert_eq!(concepts["DCM"]["Median"]["130290"].cids, vec![10]);
+        // Table O-1 adds the SCT concept even though no CID lists it.
+        assert_eq!(
+            concepts["SCT"]["ParathyroidStructure"]["111002"].cids,
+            Vec::<u16>::new()
+        );
+        assert_eq!(groups[&10]["DCM"], vec!["Median".to_owned()]);
+        assert_eq!(groups[&10]["SCT"], vec!["Epinephrine".to_owned()]);
+
+        let text = render(&concepts, &groups, &names, &snomed);
+        assert!(text.contains("pub static CONCEPTS: &[Concept] = &["));
+        assert!(text.contains(r#"Concept { scheme: "DCM", keyword: "Median", code: "130290""#));
+        assert!(text.contains(r#"ContextGroup { id: 10, name: "Drug""#));
+        assert!(text.contains(r#"("111002", "T-B7000")"#));
+        assert!(text.contains(r#"("T-B7000", "111002")"#));
+        // A row of ellipses is not a code.
+        assert!(!text.contains(r#"code: """#));
+
+        let output = dir.join("generated.rs");
+        run_with(&dir, &snomed, &dicom, &output);
+        assert!(fs::read_to_string(&output)
+            .expect("generated")
+            .contains("pub static CONCEPTS"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_value_set_is_reported() {
+        let dir = scratch_dir("bad");
+        fs::write(
+            dir.join("a.json"),
+            r#"{"name": "NoId", "compose": {"include": []}}"#,
+        )
+        .expect("write");
+        let error = process(dir.to_str().expect("path"), &[], &[]).expect_err("no id");
+        assert!(error.to_string().contains("value set without id"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn derived_keywords_that_are_empty_are_rejected() {
+        assert!(keyword_from_meaning("   ").is_err());
+        // Underscores split words, and a word with one is not all-alphanumeric, so it is dropped.
+        assert_eq!(camel_case("a-b_c"), "A");
+        assert_eq!(camel_case(""), "");
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dcm4rs-cidgen-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    /// Exercise `run`'s body without process arguments.
+    fn run_with(
+        cid_dir: &Path,
+        snomed: &[(String, String, String)],
+        dicom: &[(String, String)],
+        output: &Path,
+    ) {
+        let (concepts, groups, names) =
+            process(cid_dir.to_str().expect("path"), snomed, dicom).expect("process");
+        let text = render(&concepts, &groups, &names, snomed);
+        fs::write(output, text).expect("write output");
     }
 }
