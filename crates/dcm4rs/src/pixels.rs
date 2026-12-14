@@ -553,7 +553,8 @@ impl DicomFile {
     /// Only one decoded frame is held at a time, so a long multi-frame image never needs its
     /// decoded form in memory all at once. When a read deferred Pixel Data, each frame is read
     /// from the source as it is asked for, so the stored samples are never all in memory either;
-    /// [`ReadOptions::defer_size`] therefore suits the large multi-frame images best of all.
+    /// [`ReadOptions::defer_size`](crate::ReadOptions::defer_size) therefore suits the large
+    /// multi-frame images best of all.
     /// The encoded frames of an encapsulated file are still collected up front, because the
     /// Basic Offset Table has to be read to find their boundaries; those are the compressed
     /// bytes, not the samples.

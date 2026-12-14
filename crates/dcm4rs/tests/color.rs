@@ -104,6 +104,8 @@ fn ybr_ict_is_refused_because_the_decoder_already_applies_it() {
 
 #[test]
 fn bit_packing_round_trips_through_the_public_api() {
+    // The first bit of the value is the least significant bit of the first byte (PS3.5 8.1.2),
+    // so 0b1000_0001 unpacks to a set first pixel and a clear second one.
     let packed = [0b1000_0001u8];
     assert_eq!(unpack_bits(&packed)[..2], [1, 0]);
     assert_eq!(pack_bits(&unpack_bits(&packed)).unwrap(), packed);
