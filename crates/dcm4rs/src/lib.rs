@@ -56,6 +56,7 @@ mod writer;
 
 pub mod dictionary;
 pub mod encaps;
+pub mod fileset;
 pub mod mpeg;
 pub mod overlay;
 pub mod pixels;
@@ -71,6 +72,7 @@ pub use element::Element;
 pub use endian::Endian;
 pub use error::{Error, Result};
 pub use file::DicomFile;
+pub use fileset::FileSet;
 pub use overlay::Overlay;
 pub use pixels::{
     PhotometricInterpretation, PixelDescriptor, PixelRepresentation, PlanarConfiguration,

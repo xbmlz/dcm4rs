@@ -52,6 +52,11 @@
   groups and 8251 SNOMED mappings are generated from the DICOM FHIR value sets and PS3.16
   chapters D and O by a new `cidgen` binary, which follows pydicom's generator including its
   keyword rules and overrides. See `data/README.md` to regenerate.
+- `dcm4rs::fileset` manages a DICOMDIR File-set, the equivalent of pydicom's `pydicom.fileset`:
+  `generate_filename` and `is_conformant_file_id` produce and check PS3.10 File IDs, and
+  `FileSet` adds instances (inferring the PATIENT / STUDY / SERIES / leaf record chain from the
+  SOP Class, sharing the upper records across instances), removes and clears them, builds the
+  DICOMDIR with `DicomDir`, and writes the whole File-set plus its `DICOMDIR` to a directory.
 - A CI job that checks the workspace on the declared MSRV.
 - Fuzz targets for the file/data-set parsers and for encapsulated Pixel Data framing, run on
   nightly in CI; see `fuzz/`.
