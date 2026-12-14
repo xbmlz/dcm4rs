@@ -1,6 +1,7 @@
 [package]
 name = "dcm4rs-net"
 description = "DICOM upper layer: associations and DIMSE services over TCP"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
