@@ -190,6 +190,36 @@ impl AsyncScu {
             .await
     }
 
+    /// Query relevant patient information and return the final status.
+    ///
+    /// Pass one of the `GENERAL_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS`,
+    /// `BREAST_IMAGING_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS` or
+    /// `CARDIAC_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS` constants.
+    pub async fn relevant_patient_information<F>(
+        &mut self,
+        sop_class: &str,
+        query: &DataSet,
+        on_response: F,
+    ) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<()>,
+    {
+        self.find(sop_class, query, on_response).await
+    }
+
+    /// Query relevant patient information, stopping when the callback returns `false`.
+    pub async fn relevant_patient_information_until<F>(
+        &mut self,
+        sop_class: &str,
+        query: &DataSet,
+        keep_going: F,
+    ) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<bool>,
+    {
+        self.find_until(sop_class, query, keep_going).await
+    }
+
     async fn find_core<F>(
         &mut self,
         sop_class: &str,
