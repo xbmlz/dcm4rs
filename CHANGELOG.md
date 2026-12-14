@@ -87,6 +87,9 @@
   Annex I): Raw Data, Spatial Registration, Spatial Fiducials, Deformable Spatial Registration,
   Segmentation, Surface Segmentation, Tractography Results, Label Map Segmentation and Height Map
   Segmentation Storage. `Scu::store` and the provider side cover the operations.
+- `dcm4rs-net` adds the Product Characteristics Query SOP Class and the five Unified Procedure Step
+  SOP Classes (Push, Watch, Pull, Event and Query). The existing C-FIND and N-service operations
+  cover them.
 
 ### Changed
 

@@ -76,5 +76,8 @@ pub const INVENTORY_MOVE_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.201.3";
 /// Inventory - GET (`1.2.840.10008.5.1.4.1.1.201.4`).
 pub const INVENTORY_GET_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.1.201.4";
 
+/// Product Characteristics Query (`1.2.840.10008.5.1.4.41`).
+pub const PRODUCT_CHARACTERISTICS_QUERY_SOP_CLASS: &str = "1.2.840.10008.5.1.4.41";
+
 /// Substance Approval Query (`1.2.840.10008.5.1.4.42`).
 pub const SUBSTANCE_APPROVAL_QUERY_SOP_CLASS: &str = "1.2.840.10008.5.1.4.42";

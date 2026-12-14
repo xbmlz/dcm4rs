@@ -6,7 +6,7 @@ use std::thread;
 use dcm4rs::{DataSet, Tag, Value, Vr};
 use dcm4rs_net::{
     ContextProposal, FindRequest, Scp, ScpConfig, ScpHandler, Scu, ScuConfig,
-    HANGING_PROTOCOL_FIND_SOP_CLASS,
+    HANGING_PROTOCOL_FIND_SOP_CLASS, PRODUCT_CHARACTERISTICS_QUERY_SOP_CLASS,
 };
 
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
@@ -17,6 +17,7 @@ struct HangingProtocolHandler;
 impl ScpHandler for HangingProtocolHandler {
     fn supports_abstract(&self, abstract_syntax: &str) -> bool {
         abstract_syntax == HANGING_PROTOCOL_FIND_SOP_CLASS
+            || abstract_syntax == PRODUCT_CHARACTERISTICS_QUERY_SOP_CLASS
     }
 
     fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {
@@ -49,6 +50,38 @@ fn a_hanging_protocol_query_is_answered() {
     let status = scu
         .find(
             HANGING_PROTOCOL_FIND_SOP_CLASS,
+            &DataSet::new(),
+            |response| {
+                names.push(response.string(PROTOCOL_NAME)?.to_string());
+                Ok(())
+            },
+        )
+        .expect("find");
+    assert_eq!(status, 0);
+    assert_eq!(names, vec!["CT HEAD"]);
+
+    scu.release().expect("release");
+    server.join().expect("server").expect("serve");
+}
+
+#[test]
+fn a_product_characteristics_query_is_answered() {
+    let handler = Arc::new(HangingProtocolHandler);
+    let scp = Scp::bind_with("127.0.0.1:0", ScpConfig::default(), handler).expect("bind");
+    let addr = scp.local_addr().expect("address");
+    let server = thread::spawn(move || scp.serve_one());
+    let proposals = [ContextProposal::new(
+        1,
+        PRODUCT_CHARACTERISTICS_QUERY_SOP_CLASS,
+        &[EXPLICIT_LE],
+    )];
+    let mut scu =
+        Scu::connect_with_contexts(addr, &ScuConfig::default(), &proposals).expect("associate");
+
+    let mut names = Vec::new();
+    let status = scu
+        .find(
+            PRODUCT_CHARACTERISTICS_QUERY_SOP_CLASS,
             &DataSet::new(),
             |response| {
                 names.push(response.string(PROTOCOL_NAME)?.to_string());
