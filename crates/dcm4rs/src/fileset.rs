@@ -242,6 +242,18 @@ pub fn is_conformant_file_id(path: &str) -> bool {
     })
 }
 
+/// What a write would do with an instance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// The instance is part of the File-set and a write keeps it.
+    #[default]
+    Committed,
+    /// The instance was added and a write adds it.
+    Addition,
+    /// The instance was removed and a write drops it.
+    Removal,
+}
+
 /// One instance of a [`FileSet`].
 #[derive(Debug)]
 pub struct FileSetInstance {
@@ -249,6 +261,9 @@ pub struct FileSetInstance {
     pub file_id: Vec<String>,
     /// The instance itself.
     pub file: DicomFile,
+    stage: Stage,
+    /// The records supplied to [`FileSet::add_custom`], highest level first.
+    custom_records: Option<Vec<DataSet>>,
 }
 
 impl FileSetInstance {
@@ -264,6 +279,26 @@ impl FileSetInstance {
     /// The File ID as the multi-valued `(0004,1500)` Referenced File ID.
     pub fn referenced_file_id(&self) -> String {
         self.file_id.join("\\")
+    }
+
+    /// What a write would do with this instance, as pydicom's `is_staged`.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// Whether the instance was added and a write would add it.
+    pub fn for_addition(&self) -> bool {
+        self.stage == Stage::Addition
+    }
+
+    /// Whether the instance was removed and a write would drop it.
+    pub fn for_removal(&self) -> bool {
+        self.stage == Stage::Removal
+    }
+
+    /// Whether the instance is staged for a change.
+    pub fn is_staged(&self) -> bool {
+        self.stage != Stage::Committed
     }
 }
 
@@ -288,40 +323,55 @@ impl FileSet {
         &self.file_set_id
     }
 
-    /// The number of instances.
+    /// The number of instances a write would store.
     pub fn len(&self) -> usize {
-        self.instances.len()
+        self.active().count()
     }
 
-    /// Whether the File-set holds no instances.
+    /// Whether a write would store no instances.
     pub fn is_empty(&self) -> bool {
-        self.instances.is_empty()
+        self.len() == 0
     }
 
-    /// The instances, in the order they were added.
-    pub fn instances(&self) -> &[FileSetInstance] {
-        &self.instances
+    /// The instances a write would store, in the order they were added.
+    pub fn instances(&self) -> Vec<&FileSetInstance> {
+        self.active().collect()
+    }
+
+    /// The instances a write would store.
+    fn active(&self) -> impl Iterator<Item = &FileSetInstance> {
+        self.instances
+            .iter()
+            .filter(|instance| instance.stage != Stage::Removal)
     }
 
     /// Add an instance, as pydicom's `FileSet.add`.
     ///
-    /// Adding an instance whose SOP Instance UID is already present leaves the File-set
-    /// unchanged and reports the error, since a DICOMDIR may reference each instance once.
+    /// The instance is staged for addition: it takes part in the next [`records`](Self::records),
+    /// [`directory`](Self::directory) or [`write`](Self::write). Adding an instance that is
+    /// already present is an error, except one staged for removal, whose removal is cancelled,
+    /// as pydicom does.
     pub fn add(&mut self, file: DicomFile) -> Result<()> {
         let uid = file.dataset.string(tags::SOP_INSTANCE_UID)?.to_string();
-        if self
+        if let Some(existing) = self
             .instances
-            .iter()
-            .any(|instance| instance_sop_instance_uid(instance).is_some_and(|u| u == uid))
+            .iter_mut()
+            .find(|instance| instance_sop_instance_uid(instance).as_deref() == Some(uid.as_str()))
         {
-            return Err(Error::InvalidValue(format!(
-                "an instance with SOP Instance UID {uid} is already in the File-set"
-            )));
+            if existing.stage != Stage::Removal {
+                return Err(Error::InvalidValue(format!(
+                    "an instance with SOP Instance UID {uid} is already in the File-set"
+                )));
+            }
+            existing.stage = Stage::Committed;
+            return Ok(());
         }
         // Assign a provisional File ID; `write` renumbers the whole set in insertion order.
         self.instances.push(FileSetInstance {
             file_id: Vec::new(),
             file,
+            stage: Stage::Addition,
+            custom_records: None,
         });
         Ok(())
     }
@@ -331,16 +381,59 @@ impl FileSet {
         self.add(DicomFile::read_file(path)?)
     }
 
-    /// Remove the instance with this SOP Instance UID, returning whether one was removed.
-    pub fn remove(&mut self, sop_instance_uid: &str) -> bool {
-        let before = self.instances.len();
-        self.instances.retain(|instance| {
-            instance_sop_instance_uid(instance).as_deref() != Some(sop_instance_uid)
+    /// Add an instance with the directory records supplied by the caller, as pydicom's
+    /// `FileSet.add_custom`.
+    ///
+    /// `records` runs from the highest level to the leaf. The leaf gets the referenced instance
+    /// elements and the File ID of the next write, and every record gets the in-use flag; the
+    /// rest of the records are stored as given.
+    pub fn add_custom(&mut self, file: DicomFile, records: Vec<DataSet>) -> Result<()> {
+        if records.is_empty() {
+            return Err(Error::InvalidValue(
+                "add_custom needs at least one directory record".to_owned(),
+            ));
+        }
+        let uid = file.dataset.string(tags::SOP_INSTANCE_UID)?.to_string();
+        if self
+            .instances
+            .iter()
+            .any(|instance| instance_sop_instance_uid(instance).as_deref() == Some(uid.as_str()))
+        {
+            return Err(Error::InvalidValue(format!(
+                "an instance with SOP Instance UID {uid} is already in the File-set"
+            )));
+        }
+        self.instances.push(FileSetInstance {
+            file_id: Vec::new(),
+            file,
+            stage: Stage::Addition,
+            custom_records: Some(records),
         });
-        self.instances.len() != before
+        Ok(())
     }
 
-    /// Remove every instance.
+    /// Remove the instance with this SOP Instance UID, returning whether one was found.
+    ///
+    /// The removal is staged: the instance leaves the records of the next write, but stays
+    /// visible through [`Stage::Removal`] until then. Removing an instance that is staged for
+    /// addition cancels the addition instead, as pydicom does.
+    pub fn remove(&mut self, sop_instance_uid: &str) -> bool {
+        let Some(position) = self.instances.iter().position(|instance| {
+            instance_sop_instance_uid(instance).as_deref() == Some(sop_instance_uid)
+        }) else {
+            return false;
+        };
+        // Removing an instance that was only staged for addition cancels the addition: it was
+        // never part of the File-set, so no removal is left staged for it.
+        if self.instances[position].stage == Stage::Addition {
+            self.instances.remove(position);
+        } else {
+            self.instances[position].stage = Stage::Removal;
+        }
+        true
+    }
+
+    /// Remove every instance, staged or not.
     pub fn clear(&mut self) {
         self.instances.clear();
     }
@@ -359,27 +452,44 @@ impl FileSet {
 
     /// The directory records of the File-set, without a DICOMDIR around them.
     ///
-    /// This numbers the File IDs of every instance, since the records carry them.
+    /// This numbers the File IDs of every instance a write would store, since the records carry
+    /// them. Instances staged for removal take no part.
     pub fn records(&mut self) -> Result<Vec<DirectoryEntry>> {
         self.assign_file_ids();
         let mut patients: Vec<DirectoryEntry> = Vec::new();
-        for instance in &self.instances {
-            let chain = record_chain(&instance.file, &instance.referenced_file_id())?;
+        for instance in self.instances.iter().filter(|i| i.stage != Stage::Removal) {
+            let chain = match &instance.custom_records {
+                Some(records) => {
+                    custom_chain(records, &instance.file, &instance.referenced_file_id())?
+                }
+                None => record_chain(&instance.file, &instance.referenced_file_id())?,
+            };
             merge_chain(&mut patients, chain);
         }
+        self.commit();
         Ok(patients)
+    }
+
+    /// Apply the staged changes: additions become part of the File-set and removals leave it.
+    fn commit(&mut self) {
+        self.instances
+            .retain(|instance| instance.stage != Stage::Removal);
+        for instance in &mut self.instances {
+            instance.stage = Stage::Committed;
+        }
     }
 
     /// Write the File-set to `root`: the instances under their File IDs and the `DICOMDIR`.
     ///
-    /// The directory must exist. Returns the DICOMDIR that was written.
+    /// The directory must exist. Instances staged for removal are not written. Returns the
+    /// DICOMDIR that was written.
     pub fn write(&mut self, root: impl AsRef<Path>) -> Result<DicomDir> {
         let root = root.as_ref();
         if !root.is_dir() {
             return Err(Error::Io(format!("{} is not a directory", root.display())));
         }
         let directory = self.directory()?;
-        for instance in &self.instances {
+        for instance in self.instances.iter().filter(|i| i.stage != Stage::Removal) {
             let path = root.join(instance.path());
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| Error::Io(error.to_string()))?;
@@ -390,14 +500,18 @@ impl FileSet {
         Ok(directory)
     }
 
-    /// Number the File IDs of every instance in insertion order.
+    /// Number the File IDs of every instance a write would store, in insertion order.
     fn assign_file_ids(&mut self) {
         let mut patients: Vec<String> = Vec::new();
         let mut studies: Vec<(String, String)> = Vec::new();
         let mut series: Vec<(String, String)> = Vec::new();
         let mut leaves: Vec<(String, String)> = Vec::new();
 
-        for instance in &mut self.instances {
+        for instance in self
+            .instances
+            .iter_mut()
+            .filter(|i| i.stage != Stage::Removal)
+        {
             let dataset = &instance.file.dataset;
             let patient = text(dataset, tags::PATIENT_ID).unwrap_or_default();
             let study = text(dataset, tags::STUDY_INSTANCE_UID).unwrap_or_default();
@@ -607,6 +721,51 @@ fn record_chain(file: &DicomFile, referenced_file_id: &str) -> Result<Vec<DataSe
     Ok(records)
 }
 
+/// The records supplied to `add_custom`, with the instance references and flags filled in.
+///
+/// The caller owns the record types and their attributes; this adds what a DICOMDIR needs to
+/// store them: the in-use flag on every record, and the referenced instance elements on the leaf
+/// unless the caller set them already.
+fn custom_chain(
+    records: &[DataSet],
+    file: &DicomFile,
+    referenced_file_id: &str,
+) -> Result<Vec<DataSet>> {
+    let mut chain: Vec<DataSet> = records.to_vec();
+    let Some(leaf) = chain.last_mut() else {
+        return Err(Error::InvalidValue(
+            "add_custom needs at least one directory record".to_owned(),
+        ));
+    };
+    leaf.set_string(tags::REFERENCED_FILE_ID, Vr::Cs, referenced_file_id);
+    if let Some(value) = text(&file.dataset, tags::SOP_CLASS_UID) {
+        leaf.set_string(tags::REFERENCED_SOP_CLASS_UID_IN_FILE, Vr::Ui, &value);
+    }
+    if let Some(value) = text(&file.dataset, tags::SOP_INSTANCE_UID) {
+        leaf.set_string(tags::REFERENCED_SOP_INSTANCE_UID_IN_FILE, Vr::Ui, &value);
+    }
+    let syntax = file
+        .transfer_syntax()
+        .unwrap_or(TransferSyntax::ExplicitVrLittleEndian);
+    if !leaf.contains(tags::REFERENCED_TRANSFER_SYNTAX_UID_IN_FILE) {
+        leaf.set_string(
+            tags::REFERENCED_TRANSFER_SYNTAX_UID_IN_FILE,
+            Vr::Ui,
+            syntax.uid(),
+        );
+    }
+    for record in &mut chain {
+        if !record.contains(tags::RECORD_IN_USE_FLAG) {
+            record.set(
+                tags::RECORD_IN_USE_FLAG,
+                Vr::Us,
+                Value::from_u16s(&[0xFFFF]),
+            );
+        }
+    }
+    Ok(chain)
+}
+
 /// Merge a record chain into the tree, sharing the records the chains have in common.
 ///
 /// The chain runs from the highest level (PATIENT) to the leaf, so walking it forward descends
@@ -631,18 +790,18 @@ fn merge_chain(roots: &mut Vec<DirectoryEntry>, chain: Vec<DataSet>) {
 }
 
 /// The attributes that decide whether two records describe the same entity.
-fn merge_key(record: &DataSet) -> (String, String, String) {
-    let record_type = text(record, tags::DIRECTORY_RECORD_TYPE).unwrap_or_default();
-    (
-        record_type.clone(),
-        match record_type.as_str() {
-            "PATIENT" => text(record, tags::PATIENT_ID).unwrap_or_default(),
-            "STUDY" => text(record, tags::STUDY_INSTANCE_UID).unwrap_or_default(),
-            "SERIES" => text(record, tags::SERIES_INSTANCE_UID).unwrap_or_default(),
-            _ => text(record, tags::REFERENCED_SOP_INSTANCE_UID_IN_FILE).unwrap_or_default(),
-        },
-        String::new(),
-    )
+fn merge_key(record: &DataSet) -> (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>) {
+    let record_type = record
+        .string(tags::DIRECTORY_RECORD_TYPE)
+        .unwrap_or_default();
+    let identity = match record_type.as_ref() {
+        "PATIENT" => record.string(tags::PATIENT_ID),
+        "STUDY" => record.string(tags::STUDY_INSTANCE_UID),
+        "SERIES" => record.string(tags::SERIES_INSTANCE_UID),
+        _ => record.string(tags::REFERENCED_SOP_INSTANCE_UID_IN_FILE),
+    }
+    .unwrap_or_default();
+    (record_type, identity)
 }
 
 #[cfg(test)]
@@ -771,6 +930,101 @@ mod tests {
         assert_eq!(set.len(), 1);
         set.clear();
         assert!(set.is_empty());
+    }
+
+    #[test]
+    fn additions_and_removals_are_staged_until_a_write() {
+        let mut set = FileSet::new("SET");
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("add");
+        assert!(set.instances()[0].for_addition());
+        assert!(set.instances()[0].is_staged());
+
+        // A write commits the addition; the instance is no longer staged.
+        set.records().expect("records");
+        assert!(!set.instances()[0].is_staged());
+        assert_eq!(set.len(), 1);
+
+        // A removal leaves the instance out of the records at once.
+        assert!(set.remove("1.2.3.4.5"));
+        assert!(set.instances().is_empty());
+        assert!(set.records().expect("records").is_empty());
+        assert!(set.is_empty(), "the removal was committed by the write");
+
+        // Adding it again is a new addition, since the removal is already applied.
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("re-add");
+        assert_eq!(set.len(), 1);
+        assert!(set.instances()[0].for_addition());
+    }
+
+    #[test]
+    fn re_adding_a_staged_removal_cancels_it() {
+        let mut set = FileSet::new("SET");
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("add");
+        set.records().expect("records");
+        assert!(set.remove("1.2.3.4.5"));
+        // The removal has not been applied yet, so adding the instance back cancels it.
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("re-add");
+        assert_eq!(set.len(), 1);
+        assert!(!set.instances()[0].is_staged());
+        assert_eq!(set.records().expect("records").len(), 1);
+    }
+
+    #[test]
+    fn cancelling_an_addition_removes_the_instance() {
+        let mut set = FileSet::new("SET");
+        set.add(instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"))
+            .expect("add");
+        assert!(set.remove("1.2.3.4.5"));
+        // It was never part of the File-set, so nothing is left staged.
+        assert!(set.instances().is_empty());
+        assert!(set.records().expect("records").is_empty());
+    }
+
+    #[test]
+    fn a_custom_record_chain_is_stored_as_given() {
+        let mut set = FileSet::new("SET");
+        let mut patient = DataSet::new();
+        patient.set_string(tags::PATIENT_ID, Vr::Lo, "P1");
+        patient.set_string(tags::DIRECTORY_RECORD_TYPE, Vr::Cs, "PATIENT");
+        let mut leaf = DataSet::new();
+        leaf.set_string(tags::DIRECTORY_RECORD_TYPE, Vr::Cs, "PRIVATE");
+
+        set.add_custom(
+            instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.5", "CT"),
+            vec![patient, leaf],
+        )
+        .expect("add_custom");
+
+        let records = set.records().expect("records");
+        assert_eq!(records.len(), 1, "the custom PATIENT record is the root");
+        assert_eq!(
+            text(&records[0].record, tags::DIRECTORY_RECORD_TYPE).as_deref(),
+            Some("PATIENT")
+        );
+        assert_eq!(records[0].children.len(), 1);
+        let stored = &records[0].children[0].record;
+        assert_eq!(
+            text(stored, tags::DIRECTORY_RECORD_TYPE).as_deref(),
+            Some("PRIVATE")
+        );
+        // The leaf gains the referenced instance elements even though the caller left them out.
+        assert_eq!(
+            text(stored, tags::REFERENCED_SOP_INSTANCE_UID_IN_FILE).as_deref(),
+            Some("1.2.3.4.5")
+        );
+        assert!(stored.contains(tags::REFERENCED_TRANSFER_SYNTAX_UID_IN_FILE));
+
+        let error = set
+            .add_custom(
+                instance("P1", "1.2.3", "1.2.3.4", "1.2.3.4.6", "CT"),
+                Vec::new(),
+            )
+            .expect_err("empty chain");
+        assert!(error.to_string().contains("at least one"));
     }
 
     #[test]

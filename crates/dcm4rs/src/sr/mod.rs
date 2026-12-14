@@ -234,26 +234,47 @@ pub fn code(scheme: &str, keyword: &str) -> Result<Code, CodeError> {
 }
 
 /// The scheme designators the dictionaries know, sorted.
-pub fn schemes() -> Vec<&'static str> {
-    let mut schemes = Vec::new();
-    for concept in CONCEPTS {
-        if schemes.last() != Some(&concept.scheme) {
-            schemes.push(concept.scheme);
+///
+/// The list is computed once and kept, so repeated calls borrow it instead of walking the whole
+/// dictionary again.
+pub fn schemes() -> &'static [&'static str] {
+    static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    SCHEMES.get_or_init(|| {
+        let mut schemes: Vec<&'static str> = Vec::new();
+        let mut concept = 0;
+        while concept < CONCEPTS.len() {
+            let scheme = CONCEPTS[concept].scheme;
+            schemes.push(scheme);
+            concept = CONCEPTS.partition_point(|c| c.scheme <= scheme);
         }
-    }
-    schemes
+        schemes
+    })
 }
 
 /// The keywords of `scheme`, sorted, as pydicom's `Collection.dir()`.
-pub fn keywords(scheme: &str) -> Vec<&'static str> {
-    let concepts = scheme_concepts(scheme);
-    let mut keywords = Vec::new();
-    for concept in concepts {
-        if keywords.last() != Some(&concept.keyword) {
-            keywords.push(concept.keyword);
+///
+/// The keywords of a scheme are collected on first use and kept, so the lookup costs a binary
+/// search over the schemes after the first call rather than a walk over every concept.
+pub fn keywords(scheme: &str) -> &'static [&'static str] {
+    static KEYWORDS: std::sync::OnceLock<
+        std::collections::BTreeMap<&'static str, Vec<&'static str>>,
+    > = std::sync::OnceLock::new();
+    let keywords = KEYWORDS.get_or_init(|| {
+        let mut map = std::collections::BTreeMap::new();
+        for scheme in schemes() {
+            let concepts = scheme_concepts(scheme);
+            let mut keywords: Vec<&'static str> = Vec::new();
+            let mut concept = 0;
+            while concept < concepts.len() {
+                let keyword = concepts[concept].keyword;
+                keywords.push(keyword);
+                concept = concepts.partition_point(|c| c.keyword <= keyword);
+            }
+            map.insert(*scheme, keywords);
         }
-    }
-    keywords
+        map
+    });
+    keywords.get(scheme).map_or(&[], Vec::as_slice)
 }
 
 /// The context group with this identifier, as pydicom's `codes.CID<n>`.
