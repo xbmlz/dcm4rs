@@ -1,0 +1,141 @@
+# dcm4rs-net
+
+[![CI](https://github.com/xbmlz/dcm4rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xbmlz/dcm4rs/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
+[![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](#installation)
+
+The DICOM upper layer for [`dcm4rs`](https://crates.io/crates/dcm4rs): associations and the
+DIMSE services over TCP, as both requestor and provider. This is the workspace's equivalent of
+*pynetdicom*.
+
+## Features
+
+The blocking `std::net` transport is always available and pulls in no async runtime. Everything
+else is opt-in:
+
+| Feature | Default | Adds |
+|---|---|---|
+| — | — | blocking `Scu` / `Scp` over `std::net` |
+| `tokio` | no | `AsyncScu` / `AsyncScp` for Tokio-based async use |
+| `tls` | no | TLS (PS3.15 B.10) for the blocking transport, via rustls |
+| `tokio-tls` | no | TLS for the Tokio transport; implies `tls` and `tokio` |
+
+## Blocking requestor and provider
+
+```rust
+use dcm4rs_net::{Scp, Scu, ScuConfig};
+
+fn main() -> dcm4rs_net::Result<()> {
+    let scp = Scp::bind("127.0.0.1:11112")?;
+    let server = std::thread::spawn(move || scp.serve_one());
+
+    let mut scu = Scu::connect("127.0.0.1:11112", &ScuConfig::default())?;
+    scu.echo()?;
+    scu.release()?;
+
+    server.join().expect("server thread")?;
+    Ok(())
+}
+```
+
+## The same service with Tokio
+
+```rust
+use dcm4rs_net::{AsyncScp, AsyncScu, ScuConfig};
+
+#[tokio::main]
+async fn main() -> dcm4rs_net::Result<()> {
+    let scp = AsyncScp::bind("127.0.0.1:11112").await?;
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = scp.serve_one().await {
+                eprintln!("association failed: {error}");
+            }
+        }
+    });
+
+    let mut scu = AsyncScu::connect("127.0.0.1:11112", &ScuConfig::default()).await?;
+    scu.echo().await?;
+    scu.release().await?;
+    Ok(())
+}
+```
+
+For many associations, spawn a Tokio task per `serve_one` call, or move the blocking `Scp` to a
+dedicated thread or `spawn_blocking`.
+
+## Services
+
+The Verification service (C-ECHO), C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push
+Model (N-ACTION / N-EVENT-REPORT), the Modality Performed Procedure Step SOP Class (N-CREATE /
+N-SET), N-GET and N-DELETE, as both requestor and provider.
+
+Associations can negotiate the encapsulated transfer syntaxes `dcm4rs` can produce — RLE
+Lossless, JPEG Baseline, JPEG-LS Lossless, JPEG 2000 Lossless and JPEG XL Lossless — and a data
+set with native *Pixel Data* is compressed to the negotiated syntax on the way out.
+
+A provider implements `ScpHandler`: C-STORE data sets go to `find`/`store`-side callbacks,
+C-FIND queries to `ScpHandler::find`, C-GET through `ScpHandler::get`, C-MOVE through
+`ScpHandler::move_to`, and the N-services through `n_create`, `n_set`, `n_get`, `n_delete`,
+`n_action` and `n_event_report`. A requestor can cancel a C-FIND with `Scu::find_until`
+(returning `false` sends C-CANCEL-RQ, and the provider ends with status `0xFE00`), or a C-GET /
+C-MOVE with `get_until` / `move_until` (returning [`Continue`]). It can present a user identity
+(`ScuConfig::user_identity`), propose an Asynchronous Operations Window
+(`ScuConfig::async_operations_window`) and SOP Class Extended Negotiation
+(`ScuConfig::sop_class_extended`); the matching `ScpHandler` methods validate them.
+
+The SOP Classes the 17 service classes of PS3.4 define are exposed as typed constants, including
+the Non-Patient Object Storage, Relevant Patient Information Query, Product Characteristics
+Query and Unified Procedure Step classes.
+
+## TLS
+
+TLS lives behind the `tls` feature for the blocking transport and `tokio-tls` for the Tokio one.
+A requestor sets `ScuConfig::tls` to a `TlsClient` and a provider sets `ScpConfig::tls` to a
+`TlsServer`.
+
+```rust
+use dcm4rs_net::{Scu, ScuConfig, TlsClient};
+
+let config = ScuConfig {
+    tls: Some(TlsClient::with_roots_pem(ca_pem)?),
+    ..ScuConfig::default()
+};
+let mut scu = Scu::connect("127.0.0.1:2762", &config)?;
+scu.echo()?;
+scu.release()?;
+# Ok::<(), dcm4rs_net::Error>(())
+```
+
+`TlsClient::with_webpki_roots` verifies the provider against the built-in roots and
+`with_roots_pem` against a private CA; `TlsClient::unverified` accepts any certificate, and
+`TlsClient::verify_peer` adds a callback over the provider's DER chain after the handshake.
+`TlsClient::with_client_certificate` and `TlsServer::require_client_certificate` add mutual
+authentication, and `TlsServer::verify_client` runs a callback over the requestor's chain. Both
+sides use TLS 1.2 and 1.3 with the rustls `ring` provider, and the handshake is bounded by the
+association timeout.
+
+## Installation
+
+This package stays `publish = false`; depend on it by path from the workspace:
+
+```toml
+[dependencies]
+dcm4rs-net = { path = "crates/dcm4rs-net", features = ["tokio"] }
+```
+
+Rust 1.88 or newer is required.
+
+## Development
+
+```bash
+cargo test -p dcm4rs-net --all-features
+cargo clippy -p dcm4rs-net --all-targets --all-features -- -D warnings
+```
+
+The test modules mirror *pynetdicom*'s, one file per service class, so behaviour can be compared
+service by service.
+
+## License
+
+MIT. See [LICENSE](https://github.com/xbmlz/dcm4rs/blob/main/LICENSE).

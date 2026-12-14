@@ -1,6 +1,7 @@
 [package]
 name = "dcm4rs-cli"
 description = "Command-line tools built on dcm4rs: inspect, dump and decompress DICOM files"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
