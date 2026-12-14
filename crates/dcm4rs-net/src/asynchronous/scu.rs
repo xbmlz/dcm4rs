@@ -172,6 +172,24 @@ impl AsyncScu {
         self.find_core(sop_class, query, keep_going).await
     }
 
+    /// Query the Modality Worklist and return the final status.
+    pub async fn worklist<F>(&mut self, query: &DataSet, on_response: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<()>,
+    {
+        self.find(protocol::MODALITY_WORKLIST_SOP_CLASS, query, on_response)
+            .await
+    }
+
+    /// Query the Modality Worklist, stopping when the callback returns `false`.
+    pub async fn worklist_until<F>(&mut self, query: &DataSet, keep_going: F) -> Result<u16>
+    where
+        F: FnMut(&DataSet) -> Result<bool>,
+    {
+        self.find_until(protocol::MODALITY_WORKLIST_SOP_CLASS, query, keep_going)
+            .await
+    }
+
     async fn find_core<F>(
         &mut self,
         sop_class: &str,
