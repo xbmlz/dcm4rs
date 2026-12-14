@@ -24,7 +24,7 @@ workspace, the way *pydicom* keeps networking in *pynetdicom*.
 
 ```toml
 [dependencies]
-dcm4rs = "0.4"
+dcm4rs = "0.5"
 ```
 
 Rust 1.88 or newer is required. The default `pixel-jpeg` feature decodes eight-bit and 12-bit
