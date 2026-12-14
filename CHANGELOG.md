@@ -83,6 +83,10 @@
   Color Palette, Defined Procedure Protocol, Protocol Approval, Generic Implant Template, Implant
   Template Group and Inventory FIND/MOVE/GET, and the Substance Approval Query. The existing
   `Scu::find`, `move` and `get` cover the operations.
+- `dcm4rs-net` adds the SOP Class UIDs of the Non-Patient Object Storage Service Class (PS3.4
+  Annex I): Raw Data, Spatial Registration, Spatial Fiducials, Deformable Spatial Registration,
+  Segmentation, Surface Segmentation, Tractography Results, Label Map Segmentation and Height Map
+  Segmentation Storage. `Scu::store` and the provider side cover the operations.
 
 ### Changed
 
