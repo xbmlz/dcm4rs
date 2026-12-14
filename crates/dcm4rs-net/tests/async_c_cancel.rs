@@ -10,6 +10,14 @@ use dcm4rs_net::{
 const FIND_SOP_CLASS: &str = "1.2.840.10008.5.1.4.1.2.2.1";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);
+/// Study Description, filled so the responses cannot all sit in the socket buffer.
+const STUDY_DESCRIPTION: Tag = Tag::new(0x0008, 0x1030);
+/// Enough responses, of enough bytes each, that the provider blocks writing them out and the
+/// requestor's C-CANCEL always arrives before the last one goes out. With small responses the
+/// provider writes every one into the socket buffer, never waits, and its final check cannot see
+/// a cancel that has not been sent yet, which made this test flaky.
+const RESPONSES: u32 = 2000;
+const FILLER: usize = 512;
 
 struct FindHandler;
 
@@ -24,10 +32,12 @@ impl ScpHandler for FindHandler {
 
     fn find(&self, request: FindRequest<'_>) -> Result<Vec<DataSet>> {
         let _ = request;
-        Ok((0..200)
+        let filler = "x".repeat(FILLER);
+        Ok((0..RESPONSES)
             .map(|index| {
                 let mut dataset = DataSet::new();
                 dataset.set_string(PATIENT_NAME, Vr::Lo, &format!("PATIENT{index}"));
+                dataset.set_string(STUDY_DESCRIPTION, Vr::Lo, &filler);
                 dataset
             })
             .collect())
