@@ -79,6 +79,10 @@
   `CARDIAC_RELEVANT_PATIENT_INFORMATION_QUERY_SOP_CLASS` constants and
   `Scu::relevant_patient_information` / `relevant_patient_information_until` (plus the `AsyncScu`
   counterparts).
+- `dcm4rs-net` adds the SOP Class UIDs for the remaining query service classes: Hanging Protocol,
+  Color Palette, Defined Procedure Protocol, Protocol Approval, Generic Implant Template, Implant
+  Template Group and Inventory FIND/MOVE/GET, and the Substance Approval Query. The existing
+  `Scu::find`, `move` and `get` cover the operations.
 
 ### Changed
 
