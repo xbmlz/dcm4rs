@@ -20,6 +20,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The build cache keeps `target/criterion` between runs, and a run that was interrupted
+      # leaves `new` data without the `base` it is compared with, which criterion then reports
+      # as a failure. Every run is an independent sample, so start from a clean set.
+      - name: Clear stale criterion data
+        run: rm -rf target/criterion
       - name: Run the benchmarks
         run: >
           cargo bench -p dcm4rs --bench lookup --features sr --
