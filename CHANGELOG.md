@@ -10,6 +10,13 @@
   of three. The comparison benchmarks against DCMTK, GDCM, pydicom and dcm4che now write to a
   file in every implementation; on the same runner dcm4rs's 512x512 write went from 2.4x GDCM's
   time to faster than it.
+- Nested sequence parsing does less work per item: VR codes are decoded from their two bytes
+  instead of allocating an uppercased string and scanning every VR, each element goes through
+  one `BTreeMap` lookup instead of a `contains` plus `insert`, and a sequence item no longer
+  clones the private creator map when it is empty. The comparison benchmarks gained a `walk`
+  operation that counts every nested sequence item, so a lazy parser (pydicom keeps sequence
+  elements as `RawDataElement` until accessed) is timed for the work an eager one does during
+  `parse`; under `parse` + `walk`, dcm4rs is the fastest on the deep case.
 
 ## 0.6.0 — 2026-12-15
 
