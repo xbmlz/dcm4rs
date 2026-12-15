@@ -5,3 +5,7 @@
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts
+
+/compare/inputs
+/compare/results.json
+/compare/dcm4che/lib
