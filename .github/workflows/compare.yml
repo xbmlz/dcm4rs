@@ -85,9 +85,14 @@ jobs:
           gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
           gdcm_include=${gdcm_include%/gdcmReader.h}
           gdcm_version=$(dpkg-query -W -f='${Version}' libgdcm-dev)
-          echo "GDCM headers: $gdcm_include ($gdcm_version)"
+          # GDCM splits data set and reader code across libgdcmDSED, libgdcmIOD, libgdcmDICT and
+          # others, and ld no longer follows a DSO's own dependencies ("DSO missing from command
+          # line"), so every library the package provides is linked explicitly.
+          gdcm_libs=$(dpkg -L libgdcm-dev | grep -E '/libgdcm[^/]*\.so$' \
+            | sed -E 's#.*/lib(gdcm[^/]*\.so)$#-l\1#' | tr '\n' ' ')
+          echo "GDCM headers: $gdcm_include ($gdcm_version), libraries: $gdcm_libs"
           g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -I"$gdcm_include" \
-            -DRUNNER_PACKAGE_VERSION="\"$gdcm_version\"" -lgdcmMSFF
+            -DRUNNER_PACKAGE_VERSION="\"$gdcm_version\"" $gdcm_libs
 
       - name: Run the comparison
         run: python3 compare/run.py --iterations 10 --out compare/results.json

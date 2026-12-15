@@ -66,8 +66,12 @@ g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp \
   -I"${dcmtk_include%/dcmtk/config/osconfig.h}" -ldcmdata -lofstd
 
 gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
+# GDCM splits its code across several libraries and ld does not follow a DSO's own dependencies,
+# so every library the package ships is linked explicitly.
+gdcm_libs=$(dpkg -L libgdcm-dev | grep -E '/libgdcm[^/]*\.so$' \
+  | sed -E 's#.*/lib(gdcm[^/]*\.so)$#-l\1#' | tr '\n' ' ')
 g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp \
-  -I"${gdcm_include%/gdcmReader.h}" -lgdcmMSFF
+  -I"${gdcm_include%/gdcmReader.h}" $gdcm_libs
 ```
 
 `compare/dcm4che/lib` is not committed. Fetch the jars with:
