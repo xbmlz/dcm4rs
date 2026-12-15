@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/dcm4rs", "crates/dcm4rs-cli", "crates/dcm4rs-net"]
-exclude = ["fuzz"]
+exclude = ["fuzz", "compare"]
 resolver = "2"
 
 [workspace.package]

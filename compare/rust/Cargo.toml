@@ -1,0 +1,12 @@
+[package]
+name = "compare-dcm4rs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+dcm4rs = { path = "../../crates/dcm4rs" }
+
+[[bin]]
+name = "compare-dcm4rs"
+path = "src/main.rs"

@@ -1,0 +1,90 @@
+name: Compare
+
+# How fast is dcm4rs next to pydicom, fo-dicom and dcm4che? The regression benchmarks in
+# `ci.yml` answer a different question (whether a change slowed dcm4rs down); this one puts the
+# same inputs through each implementation on the same runner.
+#
+# It is too slow and too dependent on four toolchains to run on every pull request, so it runs
+# nightly and on demand, and stores its result next to the regression charts on GitHub Pages.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: compare
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install pydicom
+        run: pip install "pydicom==3.0.2" "numpy==2.2.6"
+
+      # The version is resolved from Maven Central rather than pinned, because a stale version
+      # number turns the download into a 404 and the runner would silently drop out.
+      - name: Fetch dcm4che
+        run: |
+          set -euo pipefail
+          mkdir -p compare/dcm4che/lib
+          base=https://repo1.maven.org/maven2
+          metadata="$base/org/dcm4che/dcm4che-core/maven-metadata.xml"
+          release=$(curl -fsSL "$metadata" | tr -d '\n' | sed 's/.*<release>\(.*\)<\/release>.*/\1/')
+          echo "dcm4che-core $release"
+          curl -fsSL -o compare/dcm4che/lib/dcm4che-core.jar \
+            "$base/org/dcm4che/dcm4che-core/$release/dcm4che-core-$release.jar"
+          slf4j=2.0.13
+          curl -fsSL -o compare/dcm4che/lib/slf4j-api.jar \
+            "$base/org/slf4j/slf4j-api/$slf4j/slf4j-api-$slf4j.jar"
+          curl -fsSL -o compare/dcm4che/lib/slf4j-nop.jar \
+            "$base/org/slf4j/slf4j-nop/$slf4j/slf4j-nop-$slf4j.jar"
+
+      - name: Build the runners and generate the inputs
+        run: |
+          set -euo pipefail
+          (cd compare/rust && cargo build --release)
+          (cd compare/rust && cargo run --release --quiet -- generate ../inputs)
+
+      - name: Run the comparison
+        run: python3 compare/run.py --iterations 10 --out compare/results.json
+
+      - name: Store the result on gh-pages
+        run: |
+          set -euo pipefail
+          mkdir -p compare-data
+          cp compare/results.json compare-data/comparison.json
+          git fetch origin gh-pages
+          git worktree add pages origin/gh-pages
+          mkdir -p pages/compare
+          cp compare/results.json pages/compare/comparison.json
+          (
+            cd pages
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add compare/comparison.json
+            git commit -m "Update the comparison results" || echo "no change"
+            git push origin HEAD:gh-pages
+          )
+
+      # The table is in the job summary so the numbers can be read without scrolling the log.
+      - name: Publish the table
+        run: python3 compare/run.py --iterations 10 --out /tmp/again.json | sed -n '/^|/,/^$/p' >> "$GITHUB_STEP_SUMMARY"
+        if: always()
