@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797308568120,
+  "lastUpdate": 1797314687139,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -233,6 +233,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1464508,
             "range": "± 29805",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "96cde9a53e3149bc0d9dabefb99d5e074dc667b0",
+          "message": "Add comparison benchmarks against pydicom, fo-dicom and dcm4che (#78)\n\nThe existing benchmarks compare dcm4rs with itself, which guards against regressions but says nothing about where the library stands next to the other implementations. compare/ runs the same three inputs through dcm4rs, pydicom, fo-dicom and dcm4che on the same machine and reports parse, element-access and write timings.\n\n- compare/rust generates the inputs with dcm4rs (small, std, deep with a 200-item sequence three levels deep) and benchmarks dcm4rs on them.\n\n- compare/pydicom, compare/dcm4che (Java) and compare/fodicom take the same inputs, with the same operations, after one warm-up run; each reports median, p95 and every run.\n\n- compare/run.py runs whichever toolchains are present, skips the rest with a reason, writes results.json and prints a Markdown table.\n\n- .github/workflows/compare.yml runs it nightly and on demand, resolving the dcm4che version from Maven Central rather than pinning one, and stores the result on gh-pages next to the regression charts.\n\nThe compare crate is excluded from the workspace so it does not affect the library's build. Locally, dcm4rs parse is 0.12-1.54 ms and pydicom 2.69-4.04 ms on the three inputs; dcm4che and fo-dicom need toolchains this machine lacks, so CI verifies them.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T14:02:18+08:00",
+          "tree_id": "92925be3707cef3dded2b882f09e532878e726c8",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/96cde9a53e3149bc0d9dabefb99d5e074dc667b0"
+        },
+        "date": 1797314686873,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 678,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 680,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 84,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 18,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 93,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 40849,
+            "range": "± 5195",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 997284,
+            "range": "± 7645",
             "unit": "ns/iter"
           }
         ]
