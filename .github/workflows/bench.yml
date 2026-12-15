@@ -1,9 +1,15 @@
 name: Bench
 
 # Guards the lookup and File-set benchmarks against regressions: every run is compared with the
-# last result stored on the `gh-pages` branch, and a pull request that makes one of them more than
-# 50% slower fails with a comment on the pull request. The threshold is loose on purpose — shared
-# runners vary by tens of percent — so it catches a real regression rather than noise.
+# last result stored on the `gh-pages` branch, and a pull request that makes one of them much
+# slower fails with a comment on the pull request.
+#
+# The threshold is loose on purpose. Some of the benchmarks are nanosecond-scale — `sr/schemes`
+# reads a cached slice in about 3 ns, which is mostly timer overhead — and the bencher output
+# rounds to whole nanoseconds, so 3 ns against 6 ns is a factor of two of pure noise. A threshold
+# that suits that noise would miss a real regression on `fileset/records_100` (1.4 ms), so the
+# gate is set to catch the order-of-magnitude regressions that matter: an uncached `sr/schemes`
+# walk is 103 µs against 4.7 ns, and an O(n²) File-set merge is several times the current 1.4 ms.
 on:
   push:
     branches: [main]
@@ -48,7 +54,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           # Only the runs on main become the baseline; a pull request is compared against it.
           auto-push: ${{ github.event_name == 'push' }}
-          alert-threshold: "150%"
+          alert-threshold: "250%"
           comment-on-alert: true
           fail-on-alert: true
           gh-pages-branch: gh-pages
