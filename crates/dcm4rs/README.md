@@ -24,7 +24,7 @@ workspace, the way *pydicom* keeps networking in *pynetdicom*.
 
 ```toml
 [dependencies]
-dcm4rs = "0.5"
+dcm4rs = "0.6"
 ```
 
 Rust 1.88 or newer is required. The default `pixel-jpeg` feature decodes eight-bit and 12-bit
@@ -42,7 +42,7 @@ JPEG Lossless (Process 14 and Selection Value 1) and RLE Lossless need no featur
 dictionaries are most of the library's compile time, so they are opt in:
 
 ```toml
-dcm4rs = { version = "0.5", features = ["sr"] }
+dcm4rs = { version = "0.6", features = ["sr"] }
 ```
 
 ## Data sets
