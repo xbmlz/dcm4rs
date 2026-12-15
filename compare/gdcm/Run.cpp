@@ -9,7 +9,9 @@
 #include "gdcmAttribute.h"
 #include "gdcmDataSet.h"
 #include "gdcmFile.h"
+#include "gdcmItem.h"
 #include "gdcmReader.h"
+#include "gdcmSequenceOfItems.h"
 #include "gdcmStringFilter.h"
 #include "gdcmWriter.h"
 
@@ -86,6 +88,26 @@ std::string output_path(const std::string& path) {
     return path.substr(0, dot) + ".out";
 }
 
+// Count every item in every sequence, nested ones included.
+size_t walk_items(const gdcm::DataSet& dataset) {
+    size_t total = 0;
+    for (gdcm::DataSet::ConstIterator it = dataset.Begin(); it != dataset.End(); ++it) {
+        const gdcm::DataElement& element = *it;
+        if (element.GetVR() != gdcm::VR::SQ) {
+            continue;
+        }
+        const gdcm::SequenceOfItems* sequence = element.GetValueAsSQ();
+        if (sequence == nullptr) {
+            continue;
+        }
+        for (unsigned int i = 1; i <= sequence->GetNumberOfItems(); ++i) {
+            const gdcm::Item& item = sequence->GetItem(i);
+            total += 1 + walk_items(item.GetNestedDataSet());
+        }
+    }
+    return total;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -147,10 +169,18 @@ int main(int argc, char** argv) {
             }
         });
 
+        // Walk every nested sequence item, so a lazy parser is timed for the work an eager one
+        // did during parse.
+        const auto walk = measure(iterations, [&]() {
+            volatile size_t count = walk_items(dataset);
+            (void)count;
+        });
+
         std::cout << "{\"runner\":\"gdcm\",\"version\":\"" << RUNNER_PACKAGE_VERSION
                   << "\",\"case\":\"" << case_name << "\",\"operations\":{"
                   << "\"parse\":" << operation(parse)
                   << ",\"access\":" << operation(access)
+                  << ",\"walk\":" << operation(walk)
                   << ",\"write\":" << operation(write) << "}}" << std::endl;
     } catch (const std::exception& error) {
         std::cerr << "gdcm: " << error.what() << std::endl;

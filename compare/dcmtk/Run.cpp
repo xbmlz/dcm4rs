@@ -83,6 +83,27 @@ std::string output_path(const std::string& path) {
     return path.substr(0, dot) + ".out";
 }
 
+// Count every item in every sequence, nested ones included.
+size_t walk_items(DcmItem* item) {
+    size_t total = 0;
+    for (unsigned long i = 0; i < item->card(); ++i) {
+        DcmElement* element = nullptr;
+        if (item->getElement(element, i).bad() || element == nullptr) {
+            continue;
+        }
+        if (element->getVR() == EVR_SQ) {
+            DcmSequenceOfItems* sequence = OFstatic_cast(DcmSequenceOfItems*, element);
+            for (unsigned long j = 0; j < sequence->card(); ++j) {
+                DcmItem* child = sequence->getItem(j);
+                if (child != nullptr) {
+                    total += 1 + walk_items(child);
+                }
+            }
+        }
+    }
+    return total;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -140,10 +161,18 @@ int main(int argc, char** argv) {
             }
         });
 
+        // Walk every nested sequence item, so a lazy parser is timed for the work an eager one
+        // did during parse.
+        const auto walk = measure(iterations, [&]() {
+            volatile size_t count = walk_items(dataset);
+            (void)count;
+        });
+
         std::cout << "{\"runner\":\"dcmtk\",\"version\":\"" << RUNNER_PACKAGE_VERSION
                   << "\",\"case\":\"" << case_name << "\",\"operations\":{"
                   << "\"parse\":" << operation(parse)
                   << ",\"access\":" << operation(access)
+                  << ",\"walk\":" << operation(walk)
                   << ",\"write\":" << operation(write) << "}}" << std::endl;
     } catch (const std::exception& error) {
         std::cerr << "dcmtk: " << error.what() << std::endl;

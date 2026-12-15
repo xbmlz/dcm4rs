@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CASES = ["small", "std", "deep"]
-OPERATIONS = ["parse", "access", "write"]
+OPERATIONS = ["parse", "access", "walk", "write"]
 
 
 def rust_binary():

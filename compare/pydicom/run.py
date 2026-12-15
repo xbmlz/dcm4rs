@@ -65,6 +65,16 @@ def main():
 
     write_runs = measure(ITERATIONS, write)
 
+    def walk(dataset):
+        total = 0
+        for element in dataset:
+            if element.VR == "SQ":
+                for item in element.value:
+                    total += 1 + walk(item)
+        return total
+
+    walk_runs = measure(ITERATIONS, lambda: walk(dataset))
+
     print(
         json.dumps(
             {
@@ -74,6 +84,7 @@ def main():
                 "operations": {
                     "parse": operation(parse),
                     "access": operation(access_runs),
+                    "walk": operation(walk_runs),
                     "write": operation(write_runs),
                 },
             }

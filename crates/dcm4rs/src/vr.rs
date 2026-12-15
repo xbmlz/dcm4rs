@@ -240,11 +240,56 @@ impl FromStr for Vr {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        let upper = text.trim().to_ascii_uppercase();
+        let trimmed = text.trim();
         Self::ALL
             .iter()
             .copied()
-            .find(|vr| vr.as_str() == upper)
+            .find(|vr| vr.as_str().eq_ignore_ascii_case(trimmed))
             .ok_or_else(|| Error::UnknownVr(text.to_owned()))
+    }
+}
+
+impl Vr {
+    /// The VR of a two-byte code from an explicit VR stream, without allocating.
+    ///
+    /// Returns `None` for anything that is not ASCII letters or not a defined VR.
+    pub(crate) fn from_code(code: [u8; 2]) -> Option<Self> {
+        match (code[0].to_ascii_uppercase(), code[1].to_ascii_uppercase()) {
+            (b'A', b'E') => Some(Self::Ae),
+            (b'A', b'S') => Some(Self::As),
+            (b'A', b'T') => Some(Self::At),
+            (b'C', b'S') => Some(Self::Cs),
+            (b'D', b'A') => Some(Self::Da),
+            (b'D', b'S') => Some(Self::Ds),
+            (b'D', b'T') => Some(Self::Dt),
+            (b'F', b'D') => Some(Self::Fd),
+            (b'F', b'L') => Some(Self::Fl),
+            (b'I', b'S') => Some(Self::Is),
+            (b'L', b'O') => Some(Self::Lo),
+            (b'L', b'T') => Some(Self::Lt),
+            (b'O', b'B') => Some(Self::Ob),
+            (b'O', b'D') => Some(Self::Od),
+            (b'O', b'F') => Some(Self::Of),
+            (b'O', b'L') => Some(Self::Ol),
+            (b'O', b'V') => Some(Self::Ov),
+            (b'O', b'W') => Some(Self::Ow),
+            (b'P', b'N') => Some(Self::Pn),
+            (b'S', b'H') => Some(Self::Sh),
+            (b'S', b'L') => Some(Self::Sl),
+            (b'S', b'Q') => Some(Self::Sq),
+            (b'S', b'S') => Some(Self::Ss),
+            (b'S', b'T') => Some(Self::St),
+            (b'S', b'V') => Some(Self::Sv),
+            (b'T', b'M') => Some(Self::Tm),
+            (b'U', b'C') => Some(Self::Uc),
+            (b'U', b'I') => Some(Self::Ui),
+            (b'U', b'L') => Some(Self::Ul),
+            (b'U', b'N') => Some(Self::Un),
+            (b'U', b'R') => Some(Self::Ur),
+            (b'U', b'S') => Some(Self::Us),
+            (b'U', b'T') => Some(Self::Ut),
+            (b'U', b'V') => Some(Self::Uv),
+            _ => None,
+        }
     }
 }
