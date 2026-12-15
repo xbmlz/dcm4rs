@@ -421,8 +421,7 @@ impl DicomFile {
         {
             return Err(Error::InvalidMeta(element.tag));
         }
-        let mut out =
-            Vec::with_capacity(self.preamble.len() + 4 + estimated_size(&self.dataset));
+        let mut out = Vec::with_capacity(self.preamble.len() + 4 + estimated_size(&self.dataset));
         out.extend_from_slice(&self.preamble);
         out.extend_from_slice(b"DICM");
         write_data_set(&self.meta, TransferSyntax::ExplicitVrLittleEndian, &mut out)?;
