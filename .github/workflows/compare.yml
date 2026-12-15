@@ -75,13 +75,19 @@ jobs:
           # of silently producing a runner that run.py then skips.
           dcmtk_include=$(dpkg -L libdcmtk-dev | grep -m1 'dcmtk/config/osconfig.h$')
           dcmtk_include=${dcmtk_include%/dcmtk/config/osconfig.h}
-          echo "DCMTK headers: $dcmtk_include"
-          g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp -I"$dcmtk_include" -ldcmdata -lofstd
+          # DCMTK's ofversion.h is generated in the build tree and not installed, so the version
+          # the runner reports comes from the package instead.
+          dcmtk_version=$(dpkg-query -W -f='${Version}' libdcmtk-dev)
+          echo "DCMTK headers: $dcmtk_include ($dcmtk_version)"
+          g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp -I"$dcmtk_include" \
+            -DRUNNER_PACKAGE_VERSION="\"$dcmtk_version\"" -ldcmdata -lofstd
 
           gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
           gdcm_include=${gdcm_include%/gdcmReader.h}
-          echo "GDCM headers: $gdcm_include"
-          g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -I"$gdcm_include" -lgdcmMSFF
+          gdcm_version=$(dpkg-query -W -f='${Version}' libgdcm-dev)
+          echo "GDCM headers: $gdcm_include ($gdcm_version)"
+          g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -I"$gdcm_include" \
+            -DRUNNER_PACKAGE_VERSION="\"$gdcm_version\"" -lgdcmMSFF
 
       - name: Run the comparison
         run: python3 compare/run.py --iterations 10 --out compare/results.json

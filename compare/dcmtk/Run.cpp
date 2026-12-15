@@ -8,7 +8,6 @@
 
 #include "dcmtk/config/osconfig.h"
 #include "dcmtk/dcmdata/dctk.h"
-#include "dcmtk/ofstd/ofversion.h"
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +17,12 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Set by the build, because the installed DCMTK does not ship ofversion.h: Ubuntu's package
+// generates it in the build tree and never installs it.
+#ifndef RUNNER_PACKAGE_VERSION
+#define RUNNER_PACKAGE_VERSION "unknown"
+#endif
 
 namespace {
 
@@ -135,7 +140,7 @@ int main(int argc, char** argv) {
             }
         });
 
-        std::cout << "{\"runner\":\"dcmtk\",\"version\":\"" << DCMTK_VERSION_NUMBER
+        std::cout << "{\"runner\":\"dcmtk\",\"version\":\"" << RUNNER_PACKAGE_VERSION
                   << "\",\"case\":\"" << case_name << "\",\"operations\":{"
                   << "\"parse\":" << operation(parse)
                   << ",\"access\":" << operation(access)

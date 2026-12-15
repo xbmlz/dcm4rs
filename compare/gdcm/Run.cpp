@@ -11,7 +11,6 @@
 #include "gdcmFile.h"
 #include "gdcmReader.h"
 #include "gdcmStringFilter.h"
-#include "gdcmVersion.h"
 #include "gdcmWriter.h"
 
 #include <algorithm>
@@ -22,6 +21,11 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// Set by the build, so the reported version is the package that was actually compiled against.
+#ifndef RUNNER_PACKAGE_VERSION
+#define RUNNER_PACKAGE_VERSION "unknown"
+#endif
 
 namespace {
 
@@ -143,8 +147,7 @@ int main(int argc, char** argv) {
             }
         });
 
-        const char* version = gdcm::Version::GetGDCMVersion();
-        std::cout << "{\"runner\":\"gdcm\",\"version\":\"" << (version == nullptr ? "unknown" : version)
+        std::cout << "{\"runner\":\"gdcm\",\"version\":\"" << RUNNER_PACKAGE_VERSION
                   << "\",\"case\":\"" << case_name << "\",\"operations\":{"
                   << "\"parse\":" << operation(parse)
                   << ",\"access\":" << operation(access)

@@ -38,22 +38,36 @@ algorithm costs in each language, so keep that in mind when reading the numbers.
 
 | Runner | Language | Needs |
 |---|---|---|
-| `dcm4rs` | Rust | `cargo build --release` in `compare/rust` |
+| `dcm4rs` | Rust | a Rust toolchain |
 | `pydicom` | Python | `pip install pydicom numpy` |
-| `dcm4che` | Java | a JDK, and `dcm4che-core` with `slf4j-api` and `slf4j-nop` in `compare/dcm4che/lib` |
-| `dcmtk` | C++ | `libdcmtk-dev`, then `g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp -ldcmdata -lofstd` |
-| `gdcm` | C++ | `libgdcm-dev`, then `g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -L$(dirname $(dpkg -L libgdcm-dev \| grep -m1 'libgdcmMSFF.so$')) -lgdcmMSFF -I$(dirname $(dpkg -L libgdcm-dev \| grep -m1 '/gdcmReader.h$'))` |
+| `dcm4che` | Java | a JDK, and the jars in `compare/dcm4che/lib` |
+| `dcmtk` | C++ | `libdcmtk-dev` and a compiler |
+| `gdcm` | C++ | `libgdcm-dev` and a compiler |
 
-A runner whose toolchain is missing is skipped and listed at the end of the output, so the rest
-still run.
+A runner whose toolchain is missing, or whose binary has not been built, is skipped and listed
+at the end of the output, so the rest still run.
 
 ## Running
 
 ```bash
-cd compare/rust && cargo run --release -- generate ../inputs && cd ../..
+cd compare/rust && cargo build --release
+cd compare/rust && cargo run --release -- generate ../inputs
 
 python3 compare/run.py --iterations 10
 python3 compare/run.py --iterations 10 --out compare/results.json
+```
+
+The two C++ runners are compiled by hand; the include paths come from the installed packages so
+they work where the distribution puts them:
+
+```bash
+dcmtk_include=$(dpkg -L libdcmtk-dev | grep -m1 'dcmtk/config/osconfig.h$')
+g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp \
+  -I"${dcmtk_include%/dcmtk/config/osconfig.h}" -ldcmdata -lofstd
+
+gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
+g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp \
+  -I"${gdcm_include%/gdcmReader.h}" -lgdcmMSFF
 ```
 
 `compare/dcm4che/lib` is not committed. Fetch the jars with:
