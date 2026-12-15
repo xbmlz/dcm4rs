@@ -69,7 +69,7 @@ gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
 # GDCM splits its code across several libraries and ld does not follow a DSO's own dependencies,
 # so every library the package ships is linked explicitly.
 gdcm_libs=$(dpkg -L libgdcm-dev | grep -E '/libgdcm[^/]*\.so$' \
-  | sed -E 's#.*/lib(gdcm[^/]*\.so)$#-l\1#' | tr '\n' ' ')
+  | sed -E 's#.*/lib(gdcm[^/]*)\.so$#-l\1#' | tr '\n' ' ')
 g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp \
   -I"${gdcm_include%/gdcmReader.h}" $gdcm_libs
 ```
