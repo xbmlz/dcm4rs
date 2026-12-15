@@ -12,7 +12,7 @@ use crate::tag::Tag;
 use crate::transfer_syntax::TransferSyntax;
 use crate::value::Value;
 use crate::vr::Vr;
-use crate::writer::write_data_set;
+use crate::writer::{estimated_size, write_data_set};
 
 /// 128-byte preamble that precedes the `DICM` prefix of a Part 10 file.
 const PREAMBLE_LENGTH: usize = 128;
@@ -421,10 +421,20 @@ impl DicomFile {
         {
             return Err(Error::InvalidMeta(element.tag));
         }
-        let mut out = self.preamble.to_vec();
+        let mut out =
+            Vec::with_capacity(self.preamble.len() + 4 + estimated_size(&self.dataset));
+        out.extend_from_slice(&self.preamble);
         out.extend_from_slice(b"DICM");
         write_data_set(&self.meta, TransferSyntax::ExplicitVrLittleEndian, &mut out)?;
-        out.extend_from_slice(&self.dataset.write(syntax)?);
+        if syntax == TransferSyntax::DeflatedExplicitVrLittleEndian {
+            // Deflate compresses the data set as one block, so it has to be encoded on its own
+            // first.
+            out.extend_from_slice(&self.dataset.write(syntax)?);
+        } else {
+            // Encoded straight into the same buffer: encoding it into a `Vec` of its own and
+            // appending that would copy every pixel once more.
+            write_data_set(&self.dataset, syntax, &mut out)?;
+        }
         Ok(out)
     }
 

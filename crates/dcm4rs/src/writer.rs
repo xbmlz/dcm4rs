@@ -35,7 +35,7 @@ impl DataSet {
                 reason: "deflate: compression failed",
             });
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(estimated_size(self));
         write_data_set(self, syntax, &mut out)?;
         Ok(out)
     }
@@ -148,6 +148,28 @@ fn is_overlay_data_tag(tag: Tag) -> bool {
     (0x6000..=0x601E).contains(&group) && group.is_multiple_of(2) && tag.element() == 0x3000
 }
 
+/// An estimate of the encoded size of `set`, used to size the output buffer up front.
+///
+/// Element headers are over-counted on purpose: an over-estimate only leaves spare capacity,
+/// while an under-estimate makes the buffer grow, which is what this avoids for the large
+/// Pixel Data values that dominate a file.
+pub(crate) fn estimated_size(set: &DataSet) -> usize {
+    set.iter()
+        .filter(|element| !element.tag.is_group_length())
+        .map(|element| 12 + value_size(&element.value))
+        .sum()
+}
+
+fn value_size(value: &Value) -> usize {
+    match value {
+        Value::Empty => 0,
+        // The extra byte covers the padding an odd-length value gets.
+        Value::Bytes(bytes) => bytes.len() + 1,
+        Value::Sequence(items) => items.iter().map(|item| 12 + estimated_size(item)).sum(),
+        Value::Fragments(fragments) => fragments.iter().map(|fragment| 12 + fragment.len()).sum(),
+    }
+}
+
 /// Append the encoded elements of `set` to `out`.
 pub(crate) fn write_data_set(
     set: &DataSet,
@@ -181,6 +203,25 @@ fn write_element(
     syntax: TransferSyntax,
     out: &mut Vec<u8>,
 ) -> Result<()> {
+    // Byte values are the bulk of a file — Pixel Data above all — and they are written straight
+    // into `out`. Building them in a temporary buffer first, as the other values are, copies
+    // every pixel twice.
+    if let Value::Bytes(bytes) = &element.value {
+        if vr.is_sequence() {
+            return Err(Error::InvalidData {
+                offset: 0,
+                reason: "sequence element holding a byte value",
+            });
+        }
+        let body_len = bytes.len() + bytes.len() % 2;
+        write_header(out, element.tag, vr, body_len as u32, body_len, syntax)?;
+        out.extend_from_slice(bytes);
+        if bytes.len() % 2 == 1 {
+            out.push(vr.padding());
+        }
+        return Ok(());
+    }
+
     let body = body_bytes(element, vr, context, syntax)?;
     let encapsulated = element.value.is_fragments();
     let length = if encapsulated {
@@ -188,15 +229,32 @@ fn write_element(
     } else {
         body.len() as u32
     };
+    write_header(out, element.tag, vr, length, body.len(), syntax)?;
+    out.extend_from_slice(&body);
 
-    write_tag(out, element.tag, syntax);
+    if encapsulated {
+        write_tag(out, SEQUENCE_DELIMITER, syntax);
+        write_u32(out, 0, syntax);
+    }
+    Ok(())
+}
+
+fn write_header(
+    out: &mut Vec<u8>,
+    tag: Tag,
+    vr: Vr,
+    length: u32,
+    body_len: usize,
+    syntax: TransferSyntax,
+) -> Result<()> {
+    write_tag(out, tag, syntax);
     if syntax.is_explicit_vr() {
         out.extend_from_slice(vr.as_str().as_bytes());
         if vr.uses_long_length() {
             out.extend_from_slice(&[0, 0]);
             write_u32(out, length, syntax);
         } else {
-            let short = u16::try_from(body.len()).map_err(|_| Error::InvalidData {
+            let short = u16::try_from(body_len).map_err(|_| Error::InvalidData {
                 offset: 0,
                 reason: "value too long for a short-length VR",
             })?;
@@ -204,12 +262,6 @@ fn write_element(
         }
     } else {
         write_u32(out, length, syntax);
-    }
-    out.extend_from_slice(&body);
-
-    if encapsulated {
-        write_tag(out, SEQUENCE_DELIMITER, syntax);
-        write_u32(out, 0, syntax);
     }
     Ok(())
 }
