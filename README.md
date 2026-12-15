@@ -62,6 +62,20 @@ dcm4rs decompress in.dcm out.dcm   # decode the frames, write native Pixel Data
 The [API reference](https://docs.rs/dcm4rs) is on docs.rs; every module documents the standard
 clauses it implements.
 
+## Benchmarks
+
+The lookup and File-set benchmarks run in CI on every change, and their history is charted at
+**<https://xbmlz.github.io/dcm4rs/dev/bench/>**: each point is a run on `main`, so a slowdown shows
+up as a step in the graph. A pull request that makes one of them more than 50% slower fails the
+check.
+
+To run them locally:
+
+```bash
+cargo bench -p dcm4rs --bench lookup --features sr   # dictionary and File-set lookups
+cargo bench -p dcm4rs --bench io                     # read, write and frame decoding
+```
+
 ## Data sets
 
 ```rust
