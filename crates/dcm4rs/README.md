@@ -119,6 +119,16 @@ The [API reference](https://docs.rs/dcm4rs) is on docs.rs; every module document
 clauses it implements. The workspace [README](https://github.com/xbmlz/dcm4rs#readme) covers the
 networking package, the design notes and where *dcm4rs* deliberately differs from *pydicom*.
 
+## Benchmarks
+
+The dictionary and File-set benchmarks are charted over time at
+<https://xbmlz.github.io/dcm4rs/dev/bench/>; a pull request that regresses one of them by more
+than 50% fails the CI check.
+
+```bash
+cargo bench -p dcm4rs --bench lookup --features sr
+```
+
 ## Security
 
 The reader is strict by default and every relaxation is an opt-in `ReadOptions` flag. The parser
