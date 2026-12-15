@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** the PS3.16 coding concepts are now behind the non-default `sr` feature, because
+  the generated tables are 5.8 MB and most of the library's compile time. Code that uses
+  `dcm4rs::sr` or `dcm4rs::Code` must enable the feature:
+
+  ```toml
+  dcm4rs = { version = "0.5", features = ["sr"] }
+  ```
+
+  A default build no longer includes the dictionaries. `benches/lookup` requires the feature.
+- `FileSetInstance::for_moving()` reports an instance a write would store under a different File
+  ID, `FileSet::is_staged()` reports whether a write would change the File-set, and
+  `FileSet::clear_staged()` cancels staged changes without touching committed instances.
+
+### Added
+
+- `sr::schemes()` and `sr::keywords()` are computed once and kept instead of walking the whole
+  dictionary on every call, and File-set record merging no longer allocates per comparison:
+  `sr/schemes` 103 µs to 4.7 ns, `sr/keywords("SCT")` 51 µs to 28 ns, `fileset/records_100`
+  2.96 ms to 1.62 ms.
+- A Bench workflow runs `benches/lookup` on main and on every pull request and fails a pull
+  request that regresses a benchmark by more than 50%.
+
 ## 0.5.0 — 2026-12-14
 
 ### Added
