@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797305837747,
+  "lastUpdate": 1797308568120,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -155,6 +155,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 892487,
             "range": "± 18857",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4da9d0dc654726fb2a305256d16fac6c207e9e29",
+          "message": "Prepare the 0.6.0 release (#77)\n\nBumps the workspace to 0.6.0 and dates the changelog. The minor bump is required: the SR dictionaries moved behind the non-default `sr` feature, so code that used dcm4rs::sr or dcm4rs::Code must enable the feature. The README install snippets move to 0.6.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T12:20:25+08:00",
+          "tree_id": "d09f9cca6771655d03ae236f496568a215930b9a",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/4da9d0dc654726fb2a305256d16fac6c207e9e29"
+        },
+        "date": 1797308567419,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 615,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 656,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 79,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 38,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 117,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 57513,
+            "range": "± 6661",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1464508,
+            "range": "± 29805",
             "unit": "ns/iter"
           }
         ]
