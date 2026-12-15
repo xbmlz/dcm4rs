@@ -87,8 +87,8 @@ std::string output_path(const std::string& path) {
 size_t walk_items(DcmItem* item) {
     size_t total = 0;
     for (unsigned long i = 0; i < item->card(); ++i) {
-        DcmElement* element = nullptr;
-        if (item->getElement(element, i).bad() || element == nullptr) {
+        DcmElement* element = item->getElement(i);
+        if (element == nullptr) {
             continue;
         }
         if (element->getVR() == EVR_SQ) {
