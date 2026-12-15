@@ -106,9 +106,10 @@ fn run(path: &Path, iterations: usize) {
         std::hint::black_box(ds.string(tags::SERIES_INSTANCE_UID).expect("series"));
     });
 
+    // Every implementation saves to a file, so the comparison includes the same I/O.
+    let output = path.with_extension("out");
     let write = measure(iterations, || {
-        let bytes = file.write().expect("write");
-        std::hint::black_box(&bytes);
+        file.write_file(&output).expect("write");
     });
 
     let case = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("?");

@@ -1,10 +1,10 @@
 name: Compare
 
-# How fast is dcm4rs next to pydicom, fo-dicom and dcm4che? The regression benchmarks in
+# How fast is dcm4rs next to pydicom, dcm4che, DCMTK and GDCM? The regression benchmarks in
 # `ci.yml` answer a different question (whether a change slowed dcm4rs down); this one puts the
 # same inputs through each implementation on the same runner.
 #
-# It is too slow and too dependent on four toolchains to run on every pull request, so it runs
+# It is too slow and too dependent on five toolchains to run on every pull request, so it runs
 # nightly and on demand, and stores its result next to the regression charts on GitHub Pages.
 on:
   schedule:
@@ -32,12 +32,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
 
       - name: Install pydicom
         run: pip install "pydicom==3.0.2" "numpy==2.2.6"
+
+      - name: Install the C++ DICOM libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdcmtk-dev libgdcm-dev
 
       # dcm4che publishes to its own Nexus, not Maven Central, and slf4j is the other way round;
       # the version comes from the metadata so a pin cannot turn into a 404.
@@ -68,6 +70,19 @@ jobs:
             -cp "compare/dcm4che/lib/dcm4che-core.jar:compare/dcm4che/lib/slf4j-api.jar:compare/dcm4che/lib/slf4j-nop.jar" \
             compare/dcm4che/Run.java
 
+          # The C++ include directories come from the installed packages, so a distribution that
+          # tucks the headers somewhere else still compiles. A wrong path fails the step instead
+          # of silently producing a runner that run.py then skips.
+          dcmtk_include=$(dpkg -L libdcmtk-dev | grep -m1 'dcmtk/config/osconfig.h$')
+          dcmtk_include=${dcmtk_include%/dcmtk/config/osconfig.h}
+          echo "DCMTK headers: $dcmtk_include"
+          g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp -I"$dcmtk_include" -ldcmdata -lofstd
+
+          gdcm_include=$(dpkg -L libgdcm-dev | grep -m1 '/gdcmReader.h$')
+          gdcm_include=${gdcm_include%/gdcmReader.h}
+          echo "GDCM headers: $gdcm_include"
+          g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -I"$gdcm_include" -lgdcmMSFF
+
       - name: Run the comparison
         run: python3 compare/run.py --iterations 10 --out compare/results.json
 
@@ -89,7 +104,8 @@ jobs:
             git push origin HEAD:gh-pages
           )
 
-      # The table is in the job summary so the numbers can be read without scrolling the log.
+      # The table is in the job summary so the numbers can be read without scrolling the log. It
+      # is printed from the stored result, not by running the benchmark a second time.
       - name: Publish the table
-        run: python3 compare/run.py --iterations 10 --out /tmp/again.json | sed -n '/^|/,/^$/p' >> "$GITHUB_STEP_SUMMARY"
+        run: python3 compare/run.py --table-only --out compare/results.json | sed -n '/^|/,/^$/p' >> "$GITHUB_STEP_SUMMARY"
         if: always()

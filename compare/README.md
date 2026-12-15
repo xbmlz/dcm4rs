@@ -24,15 +24,15 @@ Three operations, measured per implementation:
 |---|---|
 | `parse` | read the file into a dataset, without decoding pixel data |
 | `access` | with a parsed dataset, read Patient Name, Study Date, Rows, Columns and Series Instance UID |
-| `write` | encode the dataset back, into memory where the library allows it |
+| `write` | encode the dataset and save it to a file next to the input (`<case>.out`) |
 
 Each operation is run once to warm up, then `--iterations` times (10 by default). The table
 reports the median; `results.json` also keeps the p95 and every run.
 
 The implementations are compared as they come, in their own language: pydicom is Python with
-numpy available, fo-dicom and dcm4che run with their JIT warm, and dcm4rs is native Rust. The
-point is what a user of each library gets, not what the same algorithm costs in each language, so
-keep that in mind when reading the numbers.
+numpy available, dcm4che runs with its JIT warm, DCMTK and GDCM are C++ built with `-O2`, and
+dcm4rs is native Rust. The point is what a user of each library gets, not what the same
+algorithm costs in each language, so keep that in mind when reading the numbers.
 
 ## Implementations
 
@@ -41,7 +41,8 @@ keep that in mind when reading the numbers.
 | `dcm4rs` | Rust | `cargo build --release` in `compare/rust` |
 | `pydicom` | Python | `pip install pydicom numpy` |
 | `dcm4che` | Java | a JDK, and `dcm4che-core` with `slf4j-api` and `slf4j-nop` in `compare/dcm4che/lib` |
-| `fo-dicom` | C# | the .NET SDK |
+| `dcmtk` | C++ | `libdcmtk-dev`, then `g++ -O2 -o compare/dcmtk/run compare/dcmtk/Run.cpp -ldcmdata -lofstd` |
+| `gdcm` | C++ | `libgdcm-dev`, then `g++ -O2 -o compare/gdcm/run compare/gdcm/Run.cpp -L$(dirname $(dpkg -L libgdcm-dev \| grep -m1 'libgdcmMSFF.so$')) -lgdcmMSFF -I$(dirname $(dpkg -L libgdcm-dev \| grep -m1 '/gdcmReader.h$'))` |
 
 A runner whose toolchain is missing is skipped and listed at the end of the output, so the rest
 still run.

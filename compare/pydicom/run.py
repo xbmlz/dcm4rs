@@ -8,7 +8,6 @@ warmed up once and then measured `iterations` times. The layout matches the dcm4
 `compare/run.py` can put them side by side.
 """
 
-import io
 import json
 import statistics
 import sys
@@ -58,8 +57,11 @@ def main():
 
     access_runs = measure(ITERATIONS, access)
 
+    output = str(path.with_suffix(".out"))
+
     def write():
-        dataset.save_as(io.BytesIO(), enforce_file_format=True)
+        # Every implementation saves to a file, so the comparison includes the same I/O.
+        dataset.save_as(output, enforce_file_format=True)
 
     write_runs = measure(ITERATIONS, write)
 

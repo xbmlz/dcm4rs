@@ -6,8 +6,8 @@
 // warmed up once and then measured `iterations` times. The layout matches the other runners so
 // `compare/run.py` can put them side by side.
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -55,11 +55,13 @@ public class Run {
             }
         });
 
+        // Every implementation saves to a file, so the comparison includes the same I/O.
+        File output = new File(args[0].replaceAll("\\.(dcm|DCM)$", "") + ".out");
         List<Double> write = measure(iterations, () -> {
             try {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
                 Attributes fmi = dataset.createFileMetaInformation(UID.ExplicitVRLittleEndian);
-                try (DicomOutputStream dos = new DicomOutputStream(out, UID.ExplicitVRLittleEndian)) {
+                try (FileOutputStream out = new FileOutputStream(output);
+                        DicomOutputStream dos = new DicomOutputStream(out, UID.ExplicitVRLittleEndian)) {
                     // The first argument is the file meta, the second the data set.
                     dos.writeDataset(fmi, dataset);
                 }
