@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Writing a file no longer copies the data set. Ambiguous VRs are resolved while encoding
+  instead of by cloning and rewriting the data set first, byte values are written straight into
+  the output instead of through a padded clone, and the file is encoded into one buffer instead
+  of three. The comparison benchmarks against DCMTK, GDCM, pydicom and dcm4che now write to a
+  file in every implementation; on the same runner dcm4rs's 512x512 write went from 2.4x GDCM's
+  time to faster than it.
+
 ## 0.6.0 — 2026-12-15
 
 ### Changed
