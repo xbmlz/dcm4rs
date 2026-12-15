@@ -31,7 +31,7 @@ public class Run {
 
         List<Double> parse = measure(iterations, () -> {
             try (DicomInputStream in = new DicomInputStream(file)) {
-                Attributes attributes = in.readDicomObject();
+                Attributes attributes = in.readDataset();
                 if (attributes == null) {
                     throw new IllegalStateException("no data set");
                 }
@@ -40,7 +40,7 @@ public class Run {
 
         Attributes dataset;
         try (DicomInputStream in = new DicomInputStream(file)) {
-            dataset = in.readDicomObject();
+            dataset = in.readDataset();
         }
 
         List<Double> access = measure(iterations, () -> {
@@ -59,8 +59,8 @@ public class Run {
             try {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 Attributes fmi = dataset.createFileMetaInformation(UID.ExplicitVRLittleEndian);
-                try (DicomOutputStream dos = new DicomOutputStream(out)) {
-                    dos.writeFileMetaInformation(fmi);
+                try (DicomOutputStream dos = new DicomOutputStream(out, UID.ExplicitVRLittleEndian)) {
+                    // The first argument is the file meta, the second the data set.
                     dos.writeDataset(fmi, dataset);
                 }
             } catch (Exception error) {

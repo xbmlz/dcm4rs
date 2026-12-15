@@ -39,29 +39,34 @@ jobs:
       - name: Install pydicom
         run: pip install "pydicom==3.0.2" "numpy==2.2.6"
 
-      # The version is resolved from Maven Central rather than pinned, because a stale version
-      # number turns the download into a 404 and the runner would silently drop out.
+      # dcm4che publishes to its own Nexus, not Maven Central, and slf4j is the other way round;
+      # the version comes from the metadata so a pin cannot turn into a 404.
       - name: Fetch dcm4che
         run: |
           set -euo pipefail
           mkdir -p compare/dcm4che/lib
-          base=https://repo1.maven.org/maven2
-          metadata="$base/org/dcm4che/dcm4che-core/maven-metadata.xml"
-          release=$(curl -fsSL "$metadata" | tr -d '\n' | sed 's/.*<release>\(.*\)<\/release>.*/\1/')
+          dcm4che=https://maven.dcm4che.org
+          central=https://repo1.maven.org/maven2
+          release=$(curl -fsSL "$dcm4che/org/dcm4che/dcm4che-core/maven-metadata.xml" \
+            | python3 -c "import sys, xml.etree.ElementTree as ET; print(ET.fromstring(sys.stdin.read()).findtext('versioning/release'))")
           echo "dcm4che-core $release"
           curl -fsSL -o compare/dcm4che/lib/dcm4che-core.jar \
-            "$base/org/dcm4che/dcm4che-core/$release/dcm4che-core-$release.jar"
+            "$dcm4che/org/dcm4che/dcm4che-core/$release/dcm4che-core-$release.jar"
           slf4j=2.0.13
           curl -fsSL -o compare/dcm4che/lib/slf4j-api.jar \
-            "$base/org/slf4j/slf4j-api/$slf4j/slf4j-api-$slf4j.jar"
+            "$central/org/slf4j/slf4j-api/$slf4j/slf4j-api-$slf4j.jar"
           curl -fsSL -o compare/dcm4che/lib/slf4j-nop.jar \
-            "$base/org/slf4j/slf4j-nop/$slf4j/slf4j-nop-$slf4j.jar"
+            "$central/org/slf4j/slf4j-nop/$slf4j/slf4j-nop-$slf4j.jar"
 
       - name: Build the runners and generate the inputs
         run: |
           set -euo pipefail
           (cd compare/rust && cargo build --release)
           (cd compare/rust && cargo run --release --quiet -- generate ../inputs)
+          # The Java runner's classes live next to it, which is where run.py looks for them.
+          javac -encoding UTF-8 -d compare/dcm4che \
+            -cp "compare/dcm4che/lib/dcm4che-core.jar:compare/dcm4che/lib/slf4j-api.jar:compare/dcm4che/lib/slf4j-nop.jar" \
+            compare/dcm4che/Run.java
 
       - name: Run the comparison
         run: python3 compare/run.py --iterations 10 --out compare/results.json

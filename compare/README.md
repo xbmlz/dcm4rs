@@ -59,8 +59,13 @@ python3 compare/run.py --iterations 10 --out compare/results.json
 
 ```bash
 mkdir -p compare/dcm4che/lib && cd compare/dcm4che/lib
-curl -L -o dcm4che-core.jar https://repo1.maven.org/maven2/org/dcm4che/dcm4che-core/maven-metadata.xml
-# resolve the latest release from that metadata, then download it; see .github/workflows/compare.yml
+# dcm4che publishes to its own Nexus, slf4j to Maven Central; the version comes from the metadata
+release=$(curl -fsSL https://maven.dcm4che.org/org/dcm4che/dcm4che-core/maven-metadata.xml \
+  | python3 -c "import sys, xml.etree.ElementTree as ET; print(ET.fromstring(sys.stdin.read()).findtext('versioning/release'))")
+curl -fsSL -o dcm4che-core.jar \
+  "https://maven.dcm4che.org/org/dcm4che/dcm4che-core/$release/dcm4che-core-$release.jar"
+curl -fsSL -o slf4j-api.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar
+curl -fsSL -o slf4j-nop.jar https://repo1.maven.org/maven2/org/slf4j/slf4j-nop/2.0.13/slf4j-nop-2.0.13.jar
 ```
 
 `run.py` writes `results.json` and prints a Markdown table. The `compare` workflow runs the same

@@ -66,10 +66,14 @@ def command(runner, case_path, iterations):
             return None
         if not (library / "dcm4che-core.jar").exists():
             return None
+        import os
+
+        # `;` on Windows, `:` elsewhere; a hardcoded separator breaks the other platform.
+        classes = [library / "dcm4che-core.jar", library / "slf4j-api.jar", library / "slf4j-nop.jar", HERE / "dcm4che"]
         return [
             "java",
             "-cp",
-            f"{library / 'dcm4che-core.jar'}:{library / 'slf4j-api.jar'}:{library / 'slf4j-nop.jar'}:{HERE / 'dcm4che'}",
+            os.pathsep.join(str(entry) for entry in classes),
             "Run",
             case_path,
             str(iterations),

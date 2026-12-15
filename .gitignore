@@ -9,3 +9,5 @@
 /compare/inputs
 /compare/results.json
 /compare/dcm4che/lib
+
+/compare/dcm4che/*.class
