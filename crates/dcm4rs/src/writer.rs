@@ -35,10 +35,8 @@ impl DataSet {
                 reason: "deflate: compression failed",
             });
         }
-        let mut corrected = self.clone();
-        correct_data_set(&mut corrected, &VrContext::default(), syntax);
         let mut out = Vec::new();
-        write_data_set(&corrected, syntax, &mut out)?;
+        write_data_set(self, syntax, &mut out)?;
         Ok(out)
     }
 }
@@ -71,22 +69,13 @@ fn context_for(set: &DataSet, parent: &VrContext) -> VrContext {
     context
 }
 
-fn correct_data_set(set: &mut DataSet, parent: &VrContext, syntax: TransferSyntax) {
-    let context = context_for(set, parent);
-    for element in set.iter_mut() {
-        if let Value::Sequence(items) = &mut element.value {
-            for item in items {
-                correct_data_set(item, &context, syntax);
-            }
-        } else {
-            correct_element(element, &context, syntax);
-        }
-    }
-}
-
-fn correct_element(element: &mut Element, context: &VrContext, syntax: TransferSyntax) {
+/// The VR to write for `element`, resolved from its context.
+///
+/// Ambiguous VRs are settled here rather than by rewriting the data set before encoding, so a
+/// write never copies it: the stored VR is returned for everything that is not ambiguous.
+fn corrected_vr(element: &Element, context: &VrContext, syntax: TransferSyntax) -> Vr {
     if element.tag == tags::PIXEL_DATA {
-        element.vr = if element.value.is_fragments() {
+        return if element.value.is_fragments() {
             Vr::Ob
         } else if !syntax.is_explicit_vr() {
             // PS3.5 Annex A.1: native Pixel Data under implicit VR is always OW.
@@ -96,39 +85,36 @@ fn correct_element(element: &mut Element, context: &VrContext, syntax: TransferS
         } else {
             Vr::Ob
         };
-        return;
     }
     if is_us_ss_tag(element.tag) {
         let pixel_representation = context
             .pixel_representation
             .unwrap_or(if context.has_pixel_data { 1 } else { 0 });
-        element.vr = if pixel_representation == 0 {
+        return if pixel_representation == 0 {
             Vr::Us
         } else {
             Vr::Ss
         };
-        return;
     }
     if is_waveform_ob_ow_tag(element.tag) {
-        element.vr = if context.waveform_bits_allocated.unwrap_or(8) > 8 {
+        return if context.waveform_bits_allocated.unwrap_or(8) > 8 {
             Vr::Ow
         } else {
             Vr::Ob
         };
-        return;
     }
     if element.tag == Tag::new(0x0028, 0x3006) {
         // PS3.3 C.11.1.1.1: a single LUT value must be US, otherwise OW.
-        element.vr = if context.lut_descriptor == Some(1) {
+        return if context.lut_descriptor == Some(1) {
             Vr::Us
         } else {
             Vr::Ow
         };
-        return;
     }
     if is_overlay_data_tag(element.tag) {
-        element.vr = Vr::Ow;
+        return Vr::Ow;
     }
+    element.vr
 }
 
 fn is_us_ss_tag(tag: Tag) -> bool {
@@ -168,17 +154,34 @@ pub(crate) fn write_data_set(
     syntax: TransferSyntax,
     out: &mut Vec<u8>,
 ) -> Result<()> {
+    write_data_set_with(set, &VrContext::default(), syntax, out)
+}
+
+fn write_data_set_with(
+    set: &DataSet,
+    parent: &VrContext,
+    syntax: TransferSyntax,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let context = context_for(set, parent);
     for element in set.iter() {
         if element.tag.is_group_length() {
             continue;
         }
-        write_element(element, syntax, out)?;
+        let vr = corrected_vr(element, &context, syntax);
+        write_element(element, vr, &context, syntax, out)?;
     }
     Ok(())
 }
 
-fn write_element(element: &Element, syntax: TransferSyntax, out: &mut Vec<u8>) -> Result<()> {
-    let body = body_bytes(element, syntax)?;
+fn write_element(
+    element: &Element,
+    vr: Vr,
+    context: &VrContext,
+    syntax: TransferSyntax,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let body = body_bytes(element, vr, context, syntax)?;
     let encapsulated = element.value.is_fragments();
     let length = if encapsulated {
         UNDEFINED_LENGTH
@@ -188,8 +191,8 @@ fn write_element(element: &Element, syntax: TransferSyntax, out: &mut Vec<u8>) -
 
     write_tag(out, element.tag, syntax);
     if syntax.is_explicit_vr() {
-        out.extend_from_slice(element.vr.as_str().as_bytes());
-        if element.vr.uses_long_length() {
+        out.extend_from_slice(vr.as_str().as_bytes());
+        if vr.uses_long_length() {
             out.extend_from_slice(&[0, 0]);
             write_u32(out, length, syntax);
         } else {
@@ -211,11 +214,16 @@ fn write_element(element: &Element, syntax: TransferSyntax, out: &mut Vec<u8>) -
     Ok(())
 }
 
-fn body_bytes(element: &Element, syntax: TransferSyntax) -> Result<Vec<u8>> {
+fn body_bytes(
+    element: &Element,
+    vr: Vr,
+    context: &VrContext,
+    syntax: TransferSyntax,
+) -> Result<Vec<u8>> {
     match &element.value {
         Value::Empty => Ok(Vec::new()),
         Value::Bytes(bytes) => {
-            if element.vr.is_sequence() {
+            if vr.is_sequence() {
                 return Err(Error::InvalidData {
                     offset: 0,
                     reason: "sequence element holding a byte value",
@@ -223,7 +231,7 @@ fn body_bytes(element: &Element, syntax: TransferSyntax) -> Result<Vec<u8>> {
             }
             let mut padded = bytes.clone();
             if padded.len() % 2 == 1 {
-                padded.push(element.vr.padding());
+                padded.push(vr.padding());
             }
             Ok(padded)
         }
@@ -231,7 +239,7 @@ fn body_bytes(element: &Element, syntax: TransferSyntax) -> Result<Vec<u8>> {
             let mut out = Vec::new();
             for item in items {
                 let mut item_body = Vec::new();
-                write_data_set(item, syntax, &mut item_body)?;
+                write_data_set_with(item, context, syntax, &mut item_body)?;
                 write_tag(&mut out, ITEM, syntax);
                 write_u32(&mut out, item_body.len() as u32, syntax);
                 out.extend_from_slice(&item_body);
@@ -239,7 +247,7 @@ fn body_bytes(element: &Element, syntax: TransferSyntax) -> Result<Vec<u8>> {
             Ok(out)
         }
         Value::Fragments(fragments) => {
-            if !matches!(element.vr, Vr::Ob | Vr::Ow) {
+            if !matches!(vr, Vr::Ob | Vr::Ow) {
                 return Err(Error::InvalidData {
                     offset: 0,
                     reason: "encapsulated fragments on a non-pixel-data element",
