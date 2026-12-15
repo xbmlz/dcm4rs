@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-15
 
 ### Changed
 
@@ -9,7 +9,7 @@
   `dcm4rs::sr` or `dcm4rs::Code` must enable the feature:
 
   ```toml
-  dcm4rs = { version = "0.5", features = ["sr"] }
+  dcm4rs = { version = "0.6", features = ["sr"] }
   ```
 
   A default build no longer includes the dictionaries. `benches/lookup` requires the feature.

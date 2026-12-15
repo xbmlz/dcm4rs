@@ -27,7 +27,7 @@ JSON model, media storage directories and waveform decoding are part of the libr
 
 ```toml
 [dependencies]
-dcm4rs = "0.5"
+dcm4rs = "0.6"
 ```
 
 Rust 1.88 or newer is required, because the current releases of `encoding_rs` and
