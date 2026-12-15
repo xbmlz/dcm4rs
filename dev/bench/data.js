@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797300217010,
+  "lastUpdate": 1797305837747,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -77,6 +77,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 933910,
             "range": "± 17213",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "3137e0f94c566a77b2760bf4325e968ce5c09f05",
+          "message": "Link the benchmark charts from the READMEs (#76)\n\n* Link the benchmark charts from the READMEs\n\nThe CI benchmark history is charted on GitHub Pages, but nothing pointed at it. The root README and the crate README now link https://xbmlz.github.io/dcm4rs/dev/bench/ and show how to run the benchmarks locally; the Pages root is an index that links the dashboard.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Clear stale criterion data before the benchmark run\n\nThe build cache keeps target/criterion between runs, and an interrupted run leaves 'new' data without the 'base' it is compared with, so criterion reports a missing sample.json and the job fails. Each run is an independent sample, so the workflow clears the directory first.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Set the benchmark alert threshold to suit nanosecond-scale measurements\n\nsr/schemes reads a cached slice in about 3 ns, dominated by timer overhead, and the bencher output rounds to whole nanoseconds, so 3 ns against 6 ns is a factor of two of noise and tripped the 150% threshold. The gate now alerts at 250%, which still catches the order-of-magnitude regressions it exists for: an uncached walk is 103 us against 4.7 ns.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T11:35:18+08:00",
+          "tree_id": "04b206bd2cac1b3ae52a15e354a23fad7301d473",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/3137e0f94c566a77b2760bf4325e968ce5c09f05"
+        },
+        "date": 1797305837347,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 608,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 593,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 55,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 3,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 17,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 88,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 36903,
+            "range": "± 996",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 892487,
+            "range": "± 18857",
             "unit": "ns/iter"
           }
         ]
