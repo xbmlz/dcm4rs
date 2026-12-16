@@ -30,7 +30,9 @@ Four operations, measured per implementation:
 `parse` measures what each library leaves for later: pydicom stores sequence elements as
 `RawDataElement` and converts them on first access, so its `parse` does not walk the 200 nested
 items at all. `walk` forces that work on a parsed dataset, so `parse` + `walk` is the comparable
-figure for "read and use the file".
+figure for "read and use the file". DCMTK's `loadFile` likewise skips element values longer than
+4096 bytes by default; the runner passes the largest `maxReadLength` so DCMTK reads the whole
+data set like the other implementations do.
 
 Each operation is run once to warm up, then `--iterations` times (10 by default). The table
 reports the median; `results.json` also keeps the p95 and every run.
