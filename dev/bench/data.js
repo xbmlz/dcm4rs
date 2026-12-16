@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797437788620,
+  "lastUpdate": 1797438852740,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -389,6 +389,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1471105,
             "range": "± 23189",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ed043544bc60a314046734b47117f8bb54a827b2",
+          "message": "Make DCMTK read every element value during parse (#80)\n\nDCMTK's loadFile skips element values longer than maxReadLength, 4096\nbytes by default, and reads them on first access instead. The std and\ndeep inputs carry a 524 KB Pixel Data element, so DCMTK was not reading\nit while the other implementations were, which made its parse timings\nlook smaller than the work they actually did. Pass the largest\nmaxReadLength so DCMTK reads the whole data set.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T00:31:36+08:00",
+          "tree_id": "2f050c555cc914283c3f91ec7e97e69b07527047",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/ed043544bc60a314046734b47117f8bb54a827b2"
+        },
+        "date": 1797438852033,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 693,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 692,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 7,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 73,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 18,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 95,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 40892,
+            "range": "± 1374",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1016875,
+            "range": "± 16890",
             "unit": "ns/iter"
           }
         ]
