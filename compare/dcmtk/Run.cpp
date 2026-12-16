@@ -117,9 +117,14 @@ int main(int argc, char** argv) {
     const std::string output = output_path(path);
 
     try {
+        // DCMTK's loadFile skips element values longer than maxReadLength (4096 bytes by default)
+        // and reads them on first access instead. Every other implementation reads the whole
+        // data set on parse, so ask for that here too.
+        const Uint32 max_read_length = 0xFFFFFFFFu;
         const auto parse = measure(iterations, [&]() {
             DcmFileFormat parsed;
-            const OFCondition status = parsed.loadFile(path.c_str());
+            const OFCondition status =
+                parsed.loadFile(path.c_str(), EXS_Unknown, EGL_noChange, max_read_length);
             if (status.bad()) {
                 throw std::runtime_error(std::string("load: ") + status.text());
             }
@@ -129,7 +134,8 @@ int main(int argc, char** argv) {
         });
 
         DcmFileFormat file;
-        const OFCondition loaded = file.loadFile(path.c_str());
+        const OFCondition loaded =
+            file.loadFile(path.c_str(), EXS_Unknown, EGL_noChange, max_read_length);
         if (loaded.bad()) {
             throw std::runtime_error(std::string("load: ") + loaded.text());
         }
