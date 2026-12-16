@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CASES = ["small", "std", "deep"]
-OPERATIONS = ["parse", "access", "write"]
+OPERATIONS = ["parse", "access", "walk", "write"]
 
 
 def rust_binary():
@@ -66,26 +66,24 @@ def command(runner, case_path, iterations):
             return None
         if not (library / "dcm4che-core.jar").exists():
             return None
+        import os
+
+        # `;` on Windows, `:` elsewhere; a hardcoded separator breaks the other platform.
+        classes = [library / "dcm4che-core.jar", library / "slf4j-api.jar", library / "slf4j-nop.jar", HERE / "dcm4che"]
         return [
             "java",
             "-cp",
-            f"{library / 'dcm4che-core.jar'}:{library / 'slf4j-api.jar'}:{library / 'slf4j-nop.jar'}:{HERE / 'dcm4che'}",
+            os.pathsep.join(str(entry) for entry in classes),
             "Run",
             case_path,
             str(iterations),
         ]
-    if runner == "fo-dicom":
-        if not _which("dotnet"):
+    if runner in ("dcmtk", "gdcm"):
+        # The C++ runners are compiled into compare/<runner>/ by hand or by the workflow.
+        binary = _local_binary(runner)
+        if binary is None:
             return None
-        return [
-            "dotnet",
-            "run",
-            "--project",
-            str(HERE / "fodicom"),
-            "--",
-            case_path,
-            str(iterations),
-        ]
+        return [str(binary), case_path, str(iterations)]
     return None
 
 
@@ -93,6 +91,15 @@ def _which(program):
     from shutil import which
 
     return which(program) is not None
+
+
+def _local_binary(runner):
+    """A runner compiled into `compare/<runner>`, or None before it has been built."""
+    for name in ("run", "run.exe"):
+        candidate = HERE / runner / name
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def collect(runner, case_path, iterations):
@@ -110,7 +117,19 @@ def main():
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--out", default=str(HERE / "results.json"))
     parser.add_argument("--inputs", default=str(HERE / "inputs"))
+    parser.add_argument(
+        "--table-only",
+        action="store_true",
+        help="print the table from --out instead of running the benchmark again",
+    )
     arguments = parser.parse_args()
+
+    if arguments.table_only:
+        payload = json.loads(Path(arguments.out).read_text(encoding="utf-8"))
+        print_table(payload["results"])
+        if payload["skipped"]:
+            print(f"\nSkipped (toolchain or libraries missing): {', '.join(payload['skipped'])}")
+        return
 
     inputs = Path(arguments.inputs)
     if not inputs.exists():
@@ -118,7 +137,7 @@ def main():
             f"{inputs} is missing; run `cargo run --release -- generate {inputs}` in compare/rust"
         )
 
-    runners = ["dcm4rs", "pydicom", "dcm4che", "fo-dicom"]
+    runners = ["dcm4rs", "pydicom", "dcm4che", "dcmtk", "gdcm"]
     results = {}
     skipped = []
     for runner in runners:

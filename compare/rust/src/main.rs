@@ -106,9 +106,16 @@ fn run(path: &Path, iterations: usize) {
         std::hint::black_box(ds.string(tags::SERIES_INSTANCE_UID).expect("series"));
     });
 
+    // Every implementation saves to a file, so the comparison includes the same I/O.
+    let output = path.with_extension("out");
     let write = measure(iterations, || {
-        let bytes = file.write().expect("write");
-        std::hint::black_box(&bytes);
+        file.write_file(&output).expect("write");
+    });
+
+    // Walk every nested sequence item, so a lazy parser (pydicom reads SQ elements on first
+    // access) is timed for the work an eager one did during parse.
+    let walk = measure(iterations, || {
+        std::hint::black_box(walk_items(&file.dataset));
     });
 
     let case = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("?");
@@ -116,12 +123,25 @@ fn run(path: &Path, iterations: usize) {
         r#"{{"runner":"dcm4rs","version":"{}","case":{},"operations":{{{}}}}}"#,
         env!("CARGO_PKG_VERSION"),
         json_string(case),
-        [("parse", &parse), ("access", &access), ("write", &write)]
+        [("parse", &parse), ("access", &access), ("walk", &walk), ("write", &write)]
             .iter()
             .map(|(name, runs)| format!("{}:{}", json_string(name), operation(runs)))
             .collect::<Vec<_>>()
             .join(",")
     );
+}
+
+/// Count every item in every sequence, nested ones included.
+fn walk_items(set: &DataSet) -> usize {
+    let mut total = 0;
+    for element in set.iter() {
+        if let Value::Sequence(items) = &element.value {
+            for item in items {
+                total += 1 + walk_items(item);
+            }
+        }
+    }
+    total
 }
 
 fn measure(iterations: usize, mut body: impl FnMut()) -> Vec<f64> {

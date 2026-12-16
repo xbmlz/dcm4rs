@@ -6,16 +6,18 @@
 // warmed up once and then measured `iterations` times. The layout matches the other runners so
 // `compare/run.py` can put them side by side.
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 import org.dcm4che3.data.Attributes;
+import org.dcm4che3.data.Sequence;
 import org.dcm4che3.data.Tag;
 import org.dcm4che3.data.UID;
+import org.dcm4che3.data.VR;
 import org.dcm4che3.io.DicomInputStream;
 import org.dcm4che3.io.DicomOutputStream;
 
@@ -31,7 +33,7 @@ public class Run {
 
         List<Double> parse = measure(iterations, () -> {
             try (DicomInputStream in = new DicomInputStream(file)) {
-                Attributes attributes = in.readDicomObject();
+                Attributes attributes = in.readDataset();
                 if (attributes == null) {
                     throw new IllegalStateException("no data set");
                 }
@@ -40,7 +42,7 @@ public class Run {
 
         Attributes dataset;
         try (DicomInputStream in = new DicomInputStream(file)) {
-            dataset = in.readDicomObject();
+            dataset = in.readDataset();
         }
 
         List<Double> access = measure(iterations, () -> {
@@ -55,17 +57,25 @@ public class Run {
             }
         });
 
+        // Every implementation saves to a file, so the comparison includes the same I/O.
+        File output = new File(args[0].replaceAll("\\.(dcm|DCM)$", "") + ".out");
         List<Double> write = measure(iterations, () -> {
             try {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
                 Attributes fmi = dataset.createFileMetaInformation(UID.ExplicitVRLittleEndian);
-                try (DicomOutputStream dos = new DicomOutputStream(out)) {
-                    dos.writeFileMetaInformation(fmi);
+                try (FileOutputStream out = new FileOutputStream(output);
+                        DicomOutputStream dos = new DicomOutputStream(out, UID.ExplicitVRLittleEndian)) {
+                    // The first argument is the file meta, the second the data set.
                     dos.writeDataset(fmi, dataset);
                 }
             } catch (Exception error) {
                 throw new IllegalStateException(error);
             }
+        });
+
+        // Walk every nested sequence item, so a lazy parser is timed for the work an eager one
+        // did during parse.
+        List<Double> walk = measure(iterations, () -> {
+            walkItems(dataset);
         });
 
         String version = Attributes.class.getPackage().getImplementationVersion();
@@ -74,8 +84,25 @@ public class Run {
                         + "\",\"case\":\"" + caseName + "\",\"operations\":{"
                         + "\"parse\":" + operation(parse)
                         + ",\"access\":" + operation(access)
+                        + ",\"walk\":" + operation(walk)
                         + ",\"write\":" + operation(write)
                         + "}}");
+    }
+
+    /// Count every item in every sequence, nested ones included.
+    static int walkItems(Attributes dataset) {
+        int total = 0;
+        for (int tag : dataset.tags()) {
+            if (dataset.getVR(tag) == VR.SQ) {
+                Sequence sequence = dataset.getSequence(tag);
+                if (sequence != null) {
+                    for (Attributes item : sequence) {
+                        total += 1 + walkItems(item);
+                    }
+                }
+            }
+        }
+        return total;
     }
 
     interface Body {

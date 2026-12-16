@@ -9,3 +9,7 @@
 /compare/inputs
 /compare/results.json
 /compare/dcm4che/lib
+
+/compare/dcm4che/*.class
+/compare/dcmtk/run
+/compare/gdcm/run

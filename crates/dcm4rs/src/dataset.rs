@@ -115,6 +115,25 @@ impl DataSet {
         self.insert(Element::new(tag, vr, value))
     }
 
+    /// Insert an element only if its tag is not present yet, in one map lookup.
+    ///
+    /// Returns `false` when the tag was already there and the element was dropped, which is what
+    /// the parser wants: the first occurrence wins and the later one is reported instead.
+    pub(crate) fn insert_if_absent(&mut self, element: Element) -> bool {
+        if element.tag == tags::SPECIFIC_CHARACTER_SET {
+            if let Ok(charset) = Charset::from_element(&element) {
+                self.charset = charset;
+            }
+        }
+        match self.elements.entry(element.tag) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(element);
+                true
+            }
+            std::collections::btree_map::Entry::Occupied(_) => false,
+        }
+    }
+
     /// Read an element by tag.
     pub fn get(&self, tag: Tag) -> Option<&Element> {
         self.elements.get(&tag)

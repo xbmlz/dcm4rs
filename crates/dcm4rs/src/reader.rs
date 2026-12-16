@@ -166,17 +166,18 @@ impl<'a> Reader<'a> {
             // `DataSet::charset` reports the unknown name when it is read.
             if let Some(charset) = charset_of(&element) {
                 self.charset = charset;
+                set.set_charset(charset);
             }
             // pydicom warns about duplicates and ignores the later one (pydicom/filereader.py:
             // 441-444, 517-532); we keep the first occurrence and list the tag instead.
-            if set.contains(element.tag) {
-                self.duplicates.push(element.tag);
-            } else {
-                set.insert(element);
+            let tag = element.tag;
+            if !set.insert_if_absent(element) {
+                self.duplicates.push(tag);
             }
-            set.set_charset(self.charset);
         }
-        set.set_duplicates(self.duplicates[first_duplicate..].to_vec());
+        if self.duplicates.len() > first_duplicate {
+            set.set_duplicates(self.duplicates[first_duplicate..].to_vec());
+        }
         Ok(set)
     }
 
@@ -191,11 +192,7 @@ impl<'a> Reader<'a> {
         let mut vr = if self.syntax.is_explicit_vr() {
             let offset = self.position;
             let code = self.read_bytes(2)?;
-            let text = std::str::from_utf8(code).map_err(|_| Error::InvalidData {
-                offset,
-                reason: "VR code is not valid UTF-8",
-            })?;
-            text.parse::<Vr>().map_err(|_| Error::InvalidData {
+            Vr::from_code([code[0], code[1]]).ok_or(Error::InvalidData {
                 offset,
                 reason: "unknown VR code",
             })?
@@ -275,10 +272,19 @@ impl<'a> Reader<'a> {
     /// parent's character set and must not change it for its siblings.
     fn read_item_body(&mut self, length: u32) -> Result<DataSet> {
         let saved_charset = self.charset;
-        let saved_creators = self.private_creators.clone();
+        // Most items carry no private creators, and an empty map needs no snapshot: clearing it
+        // afterwards restores the parent's empty state just as well.
+        let saved_creators = if self.private_creators.is_empty() {
+            None
+        } else {
+            Some(self.private_creators.clone())
+        };
         let item = self.read_item_body_inner(length);
         self.charset = saved_charset;
-        self.private_creators = saved_creators;
+        match saved_creators {
+            Some(creators) => self.private_creators = creators,
+            None => self.private_creators.clear(),
+        }
         item
     }
 
