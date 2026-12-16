@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797314687139,
+  "lastUpdate": 1797437788620,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -311,6 +311,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 997284,
             "range": "± 7645",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c1ba1796b54ee8422ae3bb7bc035b50517f3777c",
+          "message": "Speed up writing and compare against DCMTK and GDCM (#79)\n\n* Fix the comparison workflow and the dcm4che runner\n\nThe first manual run of the compare workflow failed twice, both found by running it:\n\n- dcm4che publishes to its own Nexus, not Maven Central, so the metadata URL 404'd. The workflow now takes dcm4che-core from https://maven.dcm4che.org, slf4j from Maven Central, and resolves the release from the metadata instead of pinning one.\n\n- The Java runner used APIs that dcm4che 5.36 does not have: DicomInputStream.readDicomObject() is readDataset(), DicomOutputStream takes (OutputStream, String transferSyntax), and writeDataset takes the file meta first and the data set second, which the error '(0008,0016) does not belong to group (0002,eeee)' makes plain.\n\n- The workflow never compiled the Java runner, and run.py joins the classpath with ':' which is wrong on Windows. Both are fixed: javac runs in the workflow, and run.py joins with os.pathsep.\n\n* Resolve ambiguous VRs at write time instead of cloning the data set\n\n`DataSet::write` cloned the whole data set up front so the clone could be\nrewritten with corrected VRs before encoding. On a 512x512 image that copy\ndominated the write and moved it slower than dcm4che.\n\nThe context the corrections need (bit depth, pixel representation, LUT\ndescriptor) is now threaded through the recursion instead, and the VR is\nresolved per element exactly when it is encoded. Encoding a data set no\nlonger copies it: writes went from 0.68 ms to 0.13 ms on a 524 KB image.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Compare against DCMTK and GDCM, and write to a file everywhere\n\nThe fo-dicom runner was written without a .NET SDK to check it against, so\nit never ran; it goes away rather than staying unverified. DCMTK and GDCM\njoin the comparison with the same three cases and three operations.\n\nThe write operation now saves to a file for every implementation, not into\na buffer, which is what the C++ libraries' writers actually expose and what\na caller does. The workflow installs both libraries, compiles the runners,\nand derives the include paths from the installed packages so a different\ndistribution layout fails loudly instead of producing a skipped runner.\n\nThe job summary is now printed from the stored result instead of running\nthe whole comparison a second time.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Report the C++ library version from the package, not a missing header\n\nThe first CI run of the new runners failed on the version include: Ubuntu's\nlibdcmtk-dev does not install dcmtk/ofstd/ofversion.h, because DCMTK\ngenerates it in the build tree. The runner now takes the version from\nRUNNER_PACKAGE_VERSION, which the workflow fills in from dpkg, so the\nreported version is the package actually compiled against.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Link GDCM explicitly instead of relying on transitive DSOs\n\nGDCM keeps the data set and reader code in libgdcmDSED, libgdcmIOD and\nlibgdcmDICT rather than one library, and current ld refuses to resolve\nReader::~Reader through libgdcmMSFF's own dependencies (\"DSO missing from\ncommand line\"). The runner is now linked against every library the package\nprovides, discovered with dpkg rather than guessed.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Strip the .so suffix when turning GDCM libraries into link flags\n\nThe sed that builds -l flags captured the suffix along with the library\nname, so the link line asked for -lgdcmCommon.so and friends. The capture\ngroup now stops before .so.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Encode a file into one buffer instead of three\n\nWriting a file copied the data set three times: byte values were cloned out\nof the data set before being padded and appended, `DicomFile::write` then\nencoded the data set into a `Vec` of its own and appended that to the file\nbuffer, and both buffers grew from an empty `Vec` by doubling, so a 524 KB\nimage paid for roughly a megabyte of reallocation copying as well.\n\nByte values are now written straight into the output, `DicomFile::write`\nencodes the data set into the same buffer as the preamble and file meta,\nand the buffer is sized from an up-front estimate of the data set, so it no\nlonger grows. The deflated transfer syntax still encodes the data set on\nits own first, because it compresses the whole block at once.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Record the write path changes in the changelog\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Apply rustfmt to the buffer sizing line\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Speed up nested sequence parsing and add a walk operation to the comparison\n\nThe deep parse case was losing to pydicom because pydicom keeps sequence\nelements as RawDataElement and does not touch the nested items during\ndcmread. A `walk` operation now counts every nested sequence item on a\nparsed dataset in all five runners, so parse + walk is the comparable\nfigure for \"read and use the file\".\n\nThe per-item parsing costs are also trimmed: VR codes are decoded from\ntheir two bytes instead of allocating an uppercased String and scanning\nevery VR, elements go through a single BTreeMap entry lookup instead of a\ncontains + insert pair, and a sequence item no longer clones the private\ncreator map when it is empty.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Use DCMTK's single-argument getElement in the walk helper\n\nDcmItem::getElement takes only the index and returns the element (or\nnullptr); there is no (element, index) overload in 3.6.9.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Record the nested parsing speedup and the walk operation in the changelog\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T00:14:09+08:00",
+          "tree_id": "02ebc568a699b6bfef40fee7576dde89cc187631",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/c1ba1796b54ee8422ae3bb7bc035b50517f3777c"
+        },
+        "date": 1797437788197,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 621,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 636,
+            "range": "± 27",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 79,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 38,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 111,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 58471,
+            "range": "± 3980",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1471105,
+            "range": "± 23189",
             "unit": "ns/iter"
           }
         ]
