@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798643383442,
+  "lastUpdate": 1798646463487,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -779,6 +779,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1112651,
             "range": "± 21262",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "07687765e41932c4e8f776e47c6585a03b00e909",
+          "message": "Move PS3.6 UID constants into dcm4rs::uid (#84)\n\n`dcm4rs_net::sop_class` was misnamed: the module held both SOP Class and\nTransfer Syntax constants, and those constants belong to the PS3.6 registry\nthat `dcm4rs::uid` already owns. Generate `dcm4rs::uid::constants` from that\nregistry and re-export the module as `dcm4rs_net::uid`, so both paths point to\nthe same definitions. `SUPPORTED_TRANSFER_SYNTAXES` is a capability of the\nnetwork crate rather than a registry entry, so it stays at `dcm4rs_net`'s root.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T23:58:38+08:00",
+          "tree_id": "33c2c5ad8f8730b8f4421de5b627f33476aade93",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/07687765e41932c4e8f776e47c6585a03b00e909"
+        },
+        "date": 1798646462769,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 642,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 635,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 75,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 18,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 95,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 40280,
+            "range": "± 1676",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1017345,
+            "range": "± 13399",
             "unit": "ns/iter"
           }
         ]
