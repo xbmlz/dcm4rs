@@ -33,16 +33,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
+struct Args {
+    listen: String,
+    directory: String,
+    destinations: Vec<(String, String)>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Args>, String> {
+    let mut args = args.into_iter();
     let mut listen = "0.0.0.0:11112".to_owned();
     let mut directory = None;
     let mut destinations = Vec::new();
-    let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
-                return Ok(());
+                return Ok(None);
             }
             "--listen" => listen = args.next().ok_or("--listen needs an address")?,
             "--directory" => directory = Some(args.next().ok_or("--directory needs a path")?),
@@ -59,7 +65,22 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
             other => return Err(format!("unknown argument {other:?}; try --help")),
         }
     }
-    let directory = directory.ok_or("--directory is required; try --help")?;
+    Ok(Some(Args {
+        listen,
+        directory: directory.ok_or("--directory is required; try --help")?,
+        destinations,
+    }))
+}
+
+fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let Some(Args {
+        listen,
+        directory,
+        destinations,
+    }) = parse_args(args)?
+    else {
+        return Ok(());
+    };
     let mut archive = DirectoryArchive::new(&directory)
         .map_err(|err| format!("open archive {directory:?}: {err}"))?;
     for (ae, addr) in destinations {
@@ -73,4 +94,57 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
     );
     scp.serve(|error| eprintln!("dcm4rs-scp: association failed: {error}"))
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_defaults_and_destinations() {
+        let args = parse_args(argv(&[
+            "--directory",
+            "/tmp/archive",
+            "--move-dest",
+            "A=127.0.0.1:11112",
+            "--move-dest",
+            "B=127.0.0.1:11113",
+        ]))
+        .expect("parse")
+        .expect("not help");
+        assert_eq!(args.listen, "0.0.0.0:11112");
+        assert_eq!(args.directory, "/tmp/archive");
+        assert_eq!(args.destinations.len(), 2);
+        assert_eq!(args.destinations[1].0, "B");
+    }
+
+    #[test]
+    fn parses_explicit_listen() {
+        let args = parse_args(argv(&["--listen", "127.0.0.1:0", "--directory", "/tmp/a"]))
+            .expect("parse")
+            .expect("not help");
+        assert_eq!(args.listen, "127.0.0.1:0");
+    }
+
+    #[test]
+    fn help_exits_early() {
+        assert!(parse_args(argv(&["--help"])).expect("parse").is_none());
+        assert!(parse_args(argv(&["-h"])).expect("parse").is_none());
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert!(parse_args(argv(&[])).is_err());
+        assert!(parse_args(argv(&["--directory"])).is_err());
+        assert!(parse_args(argv(&["--listen"])).is_err());
+        assert!(parse_args(argv(&["--move-dest"])).is_err());
+        assert!(parse_args(argv(&["--directory", "/tmp", "--move-dest", "NOEQUALS"])).is_err());
+        assert!(parse_args(argv(&["--directory", "/tmp", "--move-dest", "=addr"])).is_err());
+        assert!(parse_args(argv(&["--directory", "/tmp", "--move-dest", "AE="])).is_err());
+        assert!(parse_args(argv(&["--unknown"])).is_err());
+    }
 }

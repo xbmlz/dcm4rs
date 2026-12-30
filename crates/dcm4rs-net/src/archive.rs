@@ -460,6 +460,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StorageCommitmentItem;
 
     #[test]
     fn wildcard_matching_handles_star_question_and_unicode() {
@@ -482,5 +483,216 @@ mod tests {
         assert!(!DirectoryArchive::safe_uid("1.2.3/4"));
         assert!(!DirectoryArchive::safe_uid("1.2.3\\4"));
         assert!(!DirectoryArchive::safe_uid("1.2.3\0"));
+    }
+
+    fn temp_archive() -> (DirectoryArchive, std::path::PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("dcm4rs-archive-unit-{}-{}", std::process::id(), id));
+        let _ = fs::remove_dir_all(&dir);
+        (DirectoryArchive::new(&dir).expect("archive"), dir)
+    }
+
+    fn sample(sop_instance: &str) -> DataSet {
+        let mut set = DataSet::new();
+        let _ = set.set(tags::SOP_CLASS_UID, Vr::Ui, Value::from_str(CT));
+        let _ = set.set(
+            tags::SOP_INSTANCE_UID,
+            Vr::Ui,
+            Value::from_str(sop_instance),
+        );
+        let _ = set.set(tags::PATIENT_ID, Vr::Lo, Value::from_str("P1"));
+        let _ = set.set(tags::PATIENT_NAME, Vr::Pn, Value::from_str("Doe^Jane"));
+        let _ = set.set(tags::STUDY_INSTANCE_UID, Vr::Ui, Value::from_str("1.2.3"));
+        let _ = set.set(
+            tags::SERIES_INSTANCE_UID,
+            Vr::Ui,
+            Value::from_str("1.2.3.1"),
+        );
+        set
+    }
+
+    const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
+    const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
+
+    #[test]
+    fn context_negotiation_accepts_storage_and_qr_only() {
+        let (archive, dir) = temp_archive();
+        assert!(archive.supports_abstract(VERIFICATION_SOP_CLASS));
+        assert!(archive.supports_abstract(CT));
+        assert!(archive.supports_abstract(PATIENT_ROOT_FIND));
+        assert!(archive.supports_abstract(STORAGE_COMMITMENT_PUSH_MODEL));
+        assert!(!archive.supports_abstract(crate::MODALITY_WORKLIST_SOP_CLASS));
+        assert!(archive.supports(CT, EXPLICIT_LE));
+        assert!(archive.supports(CT, "1.2.840.10008.1.2.4.50"));
+        assert!(!archive.supports(CT, "1.2.3.4"));
+        assert!(archive.supports(PATIENT_ROOT_FIND, EXPLICIT_LE));
+        assert!(!archive.supports(PATIENT_ROOT_FIND, "1.2.840.10008.1.2.4.50"));
+        assert!(!archive.supports(VERIFICATION_SOP_CLASS, "1.2.840.10008.1.2.4.50"));
+        assert!(archive.supports_scu_role(STORAGE_COMMITMENT_PUSH_MODEL));
+        assert!(!archive.supports_scu_role(CT));
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn store_rejects_bad_uids_and_malformed_data_sets() {
+        let (archive, dir) = temp_archive();
+        let bytes = sample("1.2.3.4")
+            .write(TransferSyntax::ExplicitVrLittleEndian)
+            .expect("write");
+        let bad_uid = StoreRequest {
+            sop_class: CT,
+            sop_instance: "../escape",
+            transfer_syntax: EXPLICIT_LE,
+            data: &bytes,
+        };
+        assert_eq!(archive.store(bad_uid).expect("store").status, 0xC000);
+        let bad_syntax = StoreRequest {
+            sop_class: CT,
+            sop_instance: "1.2.3.4",
+            transfer_syntax: "1.2.3.4",
+            data: &bytes,
+        };
+        assert_eq!(archive.store(bad_syntax).expect("store").status, 0xC000);
+        let bad_data = StoreRequest {
+            sop_class: CT,
+            sop_instance: "1.2.3.4",
+            transfer_syntax: EXPLICIT_LE,
+            data: &[0xFF, 0xFF],
+        };
+        assert_eq!(archive.store(bad_data).expect("store").status, 0xC000);
+        assert!(archive.records.read().expect("records").is_empty());
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn reload_indexes_existing_files_and_update_replaces_a_record() {
+        let (archive, dir) = temp_archive();
+        let bytes = DicomFile::new(sample("1.2.3.4"), TransferSyntax::ExplicitVrLittleEndian)
+            .expect("file")
+            .write()
+            .expect("write");
+        fs::write(dir.join("1.2.3.4.dcm"), &bytes).expect("write");
+        fs::write(dir.join("notes.txt"), b"ignored").expect("write");
+        fs::write(dir.join("broken.dcm"), b"not a dicom file").expect("write");
+        archive.reload().expect("reload");
+        assert_eq!(archive.records.read().expect("records").len(), 1);
+
+        let mut updated = sample("1.2.3.4");
+        let _ = updated.set(tags::PATIENT_NAME, Vr::Pn, Value::from_str("Smith^Ann"));
+        let bytes = updated
+            .write(TransferSyntax::ExplicitVrLittleEndian)
+            .expect("write");
+        let response = archive
+            .store(StoreRequest {
+                sop_class: CT,
+                sop_instance: "1.2.3.4",
+                transfer_syntax: EXPLICIT_LE,
+                data: &bytes,
+            })
+            .expect("store");
+        assert_eq!(response.status, 0);
+        assert_eq!(archive.records.read().expect("records").len(), 1);
+        let mut query = DataSet::new();
+        let _ = query.set(QUERY_LEVEL, Vr::Cs, Value::from_str("PATIENT"));
+        // C-FIND returns the unique keys plus the attributes named in the query.
+        let _ = query.set(tags::PATIENT_NAME, Vr::Pn, Value::empty());
+        let results = archive
+            .find(FindRequest {
+                sop_class: PATIENT_ROOT_FIND,
+                query: &query,
+            })
+            .expect("find");
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].string(tags::PATIENT_NAME).expect("name"),
+            "Smith^Ann"
+        );
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn find_get_and_move_report_unsupported_requests() {
+        let (archive, dir) = temp_archive();
+        assert!(archive
+            .find(FindRequest {
+                sop_class: CT,
+                query: &DataSet::new(),
+            })
+            .is_err());
+        assert!(archive
+            .find(FindRequest {
+                sop_class: PATIENT_ROOT_FIND,
+                query: &DataSet::new(),
+            })
+            .is_err());
+        let mut bad_level = DataSet::new();
+        let _ = bad_level.set(QUERY_LEVEL, Vr::Cs, Value::from_str("NOLEVEL"));
+        assert!(archive
+            .find(FindRequest {
+                sop_class: PATIENT_ROOT_FIND,
+                query: &bad_level,
+            })
+            .is_err());
+        assert!(archive
+            .get(GetRequest {
+                sop_class: PATIENT_ROOT_FIND,
+                query: &DataSet::new(),
+            })
+            .is_err());
+        assert!(archive
+            .move_to(MoveRequest {
+                sop_class: CT,
+                destination: "DEST",
+                query: &DataSet::new(),
+            })
+            .is_err());
+        assert!(archive
+            .move_to(MoveRequest {
+                sop_class: PATIENT_ROOT_MOVE,
+                destination: "UNKNOWN",
+                query: &DataSet::new(),
+            })
+            .is_err());
+        fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn matching_compares_non_text_values_and_ignores_empty_query_elements() {
+        let mut candidate = DataSet::new();
+        let _ = candidate.set(tags::PATIENT_ID, Vr::Lo, Value::from_str("P1"));
+        let _ = candidate.set(tags::ROWS, Vr::Us, Value::from_u16s(&[512]));
+        let mut query = DataSet::new();
+        let _ = query.set(QUERY_LEVEL, Vr::Cs, Value::from_str("IMAGE"));
+        let _ = query.set(tags::PATIENT_NAME, Vr::Pn, Value::empty());
+        let _ = query.set(tags::ROWS, Vr::Us, Value::from_u16s(&[512]));
+        assert!(matches_query(&query, &candidate));
+        let _ = query.set(tags::ROWS, Vr::Us, Value::from_u16s(&[256]));
+        assert!(!matches_query(&query, &candidate));
+        let _ = query.set(tags::STUDY_INSTANCE_UID, Vr::Ui, Value::from_str("1.2.3"));
+        assert!(!matches_query(&query, &candidate));
+        let _ = query.remove(tags::STUDY_INSTANCE_UID);
+        let _ = query.remove(tags::ROWS);
+        let _ = query.set(tags::PATIENT_NAME, Vr::Pn, Value::from_str("Doe*"));
+        assert!(!matches_query(&query, &candidate));
+    }
+
+    #[test]
+    fn storage_commitment_reports_every_missing_instance() {
+        let (archive, dir) = temp_archive();
+        let failures = archive
+            .storage_commitment(StorageCommitmentRequest {
+                transaction_uid: "1.2.3",
+                instances: &[StorageCommitmentItem {
+                    sop_class: CT.to_owned(),
+                    sop_instance: "1.2.3.4".to_owned(),
+                }],
+            })
+            .expect("commitment");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].reason, 0x0110);
+        fs::remove_dir_all(&dir).expect("remove");
     }
 }
