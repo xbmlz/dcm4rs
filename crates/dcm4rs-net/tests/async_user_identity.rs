@@ -13,7 +13,7 @@ struct IdentityHandler {
 
 impl ScpHandler for IdentityHandler {
     fn supports_abstract(&self, abstract_syntax: &str) -> bool {
-        abstract_syntax == "1.2.840.10008.5.1.4.1.1.1"
+        abstract_syntax == "1.2.840.10008.1.1"
     }
 
     fn supports(&self, abstract_syntax: &str, transfer_syntax: &str) -> bool {

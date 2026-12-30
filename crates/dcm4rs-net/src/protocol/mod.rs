@@ -54,7 +54,7 @@ pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CONTEXT_ID: u8 = 1;
 /// The transfer syntaxes proposed by default and accepted by the default handler: the
 /// uncompressed little-endian syntaxes and the encapsulated ones this crate can produce.
-pub(crate) const SUPPORTED_TRANSFER_SYNTAXES: &[&str] = &[
+pub const SUPPORTED_TRANSFER_SYNTAXES: &[&str] = &[
     "1.2.840.10008.1.2.1",     // Explicit VR Little Endian
     "1.2.840.10008.1.2",       // Implicit VR Little Endian
     "1.2.840.10008.1.2.5",     // RLE Lossless

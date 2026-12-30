@@ -10,7 +10,7 @@ use dcm4rs_net::{
     StoreResponse,
 };
 
-const VERIFICATION: &str = "1.2.840.10008.5.1.4.1.1.1";
+const VERIFICATION: &str = "1.2.840.10008.1.1";
 const GET: &str = "1.2.840.10008.5.1.4.1.2.2.3";
 const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
 const INSTANCE: &str = "1.2.3.4.5.6.7.8.9";

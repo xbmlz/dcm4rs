@@ -16,7 +16,7 @@ fn an_association_request_round_trips() {
         application_context: "1.2.840.10008.3.1.1.1".to_owned(),
         presentation_contexts: vec![PresentationContext {
             id: 1,
-            abstract_syntax: "1.2.840.10008.5.1.4.1.1.1".to_owned(),
+            abstract_syntax: "1.2.840.10008.1.1".to_owned(),
             transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
             result: 0,
         }],
@@ -37,7 +37,7 @@ fn an_association_request_round_trips() {
             assert_eq!(associate.presentation_contexts.len(), 1);
             assert_eq!(
                 associate.presentation_contexts[0].abstract_syntax,
-                "1.2.840.10008.5.1.4.1.1.1"
+                "1.2.840.10008.1.1"
             );
         }
         other => panic!("unexpected PDU: {other:?}"),
@@ -52,7 +52,7 @@ fn a_user_identity_round_trips() {
         application_context: "1.2.840.10008.3.1.1.1".to_owned(),
         presentation_contexts: vec![PresentationContext {
             id: 1,
-            abstract_syntax: "1.2.840.10008.5.1.4.1.1.1".to_owned(),
+            abstract_syntax: "1.2.840.10008.1.1".to_owned(),
             transfer_syntaxes: vec!["1.2.840.10008.1.2.1".to_owned()],
             result: 0,
         }],

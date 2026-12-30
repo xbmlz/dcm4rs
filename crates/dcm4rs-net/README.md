@@ -106,10 +106,13 @@ Associations can negotiate the encapsulated transfer syntaxes `dcm4rs` can produ
 Lossless, JPEG Baseline, JPEG-LS Lossless, JPEG 2000 Lossless and JPEG XL Lossless — and a data
 set with native *Pixel Data* is compressed to the negotiated syntax on the way out.
 
-A provider implements `ScpHandler`: C-STORE data sets go to `find`/`store`-side callbacks,
-C-FIND queries to `ScpHandler::find`, C-GET through `ScpHandler::get`, C-MOVE through
-`ScpHandler::move_to`, and the N-services through `n_create`, `n_set`, `n_get`, `n_delete`,
-`n_action` and `n_event_report`. A requestor can cancel a C-FIND with `Scu::find_until`
+A provider implements `ScpHandler`: C-STORE data sets go to `ScpHandler::store`, C-FIND queries
+to `ScpHandler::find`, C-GET through `ScpHandler::get`, C-MOVE through `ScpHandler::move_to`, and
+the N-services through `n_create`, `n_set`, `n_get`, `n_delete`, `n_action` and `n_event_report`.
+The `sop_class` module provides constants for all 306 PS3.6 SOP Classes and all transfer syntaxes,
+generated from the registry in `dcm4rs::uid`, so applications can write
+`sop_class::CT_IMAGE_STORAGE`, `sop_class::VERIFICATION` or `sop_class::SUPPORTED_TRANSFER_SYNTAXES`
+instead of raw UID strings. A requestor can cancel a C-FIND with `Scu::find_until`
 (returning `false` sends C-CANCEL-RQ, and the provider ends with status `0xFE00`), or a C-GET /
 C-MOVE with `get_until` / `move_until` (returning [`Continue`]). It can present a user identity
 (`ScuConfig::user_identity`), propose an Asynchronous Operations Window
