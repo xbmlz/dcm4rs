@@ -21,6 +21,10 @@
   share that buffer through an `Arc` and detach only if mutated, so reading a 524 KB Pixel Data
   element allocates once instead of twice. `Value::PartialEq` compares owned and shared byte
   values by content, so files read from disk and from memory stay equal.
+- The comparison runner for DCMTK now passes the largest `maxReadLength`, so DCMTK reads element
+  values over 4096 bytes during `parse` instead of deferring them to first access like it does by
+  default. Without this, DCMTK appeared ~15x faster than dcm4rs on the 512x512 case because it
+  was not reading Pixel Data at all.
 
 ## 0.6.0 — 2026-12-15
 
