@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798627876792,
+  "lastUpdate": 1798643383442,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -701,6 +701,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 864460,
             "range": "± 10353",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "30df53de0a43adfc44a7e2bffd14a26959d924e7",
+          "message": "Generate PS3.6 SOP Class and Transfer Syntax constants (#83)\n\n`dcm4rs_net::sop_class` exposes constants for all 306 PS3.6 SOP Classes and all\ntransfer syntaxes, generated from the registry in `dcm4rs::uid`, so applications\nimplementing `ScpHandler` no longer need to write raw UID strings. Also make\n`SUPPORTED_TRANSFER_SYNTAXES` public.\n\nWhile wiring this up, fix `dimse::VERIFICATION_SOP_CLASS`: it was\n`1.2.840.10008.5.1.4.1.1.1` (Computed Radiography Image Storage) instead of the\nPS3.6 Verification SOP Class `1.2.840.10008.1.1`. Associations between two\ndcm4rs-net peers worked because both sides used the same wrong UID, but C-ECHO\nwith other DICOM implementations failed.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T23:07:24+08:00",
+          "tree_id": "e6e2bf5b60494c1c67ddcac2e08446f15726ecd0",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/30df53de0a43adfc44a7e2bffd14a26959d924e7"
+        },
+        "date": 1798643382751,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 704,
+            "range": "± 10",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 692,
+            "range": "± 23",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 7,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 82,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 5,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 19,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 104,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 43447,
+            "range": "± 1239",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1112651,
+            "range": "± 21262",
             "unit": "ns/iter"
           }
         ]
