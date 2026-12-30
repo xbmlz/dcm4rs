@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798646463487,
+  "lastUpdate": 1798647594493,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -857,6 +857,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1017345,
             "range": "± 13399",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4c83c9ede37a7a2bd0450b258678e320fc8e8bfa",
+          "message": "Add runnable SCU and SCP examples to dcm4rs-net (#85)\n\nCover the common DIMSE operations with standalone programs that print usage\nwhen run without arguments: scp_directory, scp_store, scu_echo, scu_store,\nscu_find, scu_get, scu_move, scu_worklist, scu_storage_commitment and\nscu_cancel_find. Document them in the package README and CHANGELOG.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T00:17:28+08:00",
+          "tree_id": "533976d8d8ca97e18cb2d214f01c42a9f32d8635",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/4c83c9ede37a7a2bd0450b258678e320fc8e8bfa"
+        },
+        "date": 1798647593451,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 593,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 622,
+            "range": "± 6",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 78,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 37,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 113,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 57485,
+            "range": "± 813",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1496511,
+            "range": "± 24563",
             "unit": "ns/iter"
           }
         ]
