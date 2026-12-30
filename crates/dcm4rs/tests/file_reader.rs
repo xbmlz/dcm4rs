@@ -1054,3 +1054,60 @@ fn read_file_shares_its_buffer_without_aliasing_mutations() {
     );
     std::fs::remove_file(&path).expect("remove");
 }
+
+/// Every public way of consuming a `Shared` value must behave the same as an owned one.
+#[test]
+fn shared_values_behave_like_owned_values() {
+    let mut set = DataSet::new();
+    set.set_string(tag(0x0008, 0x0016), Vr::Ui, "1.2.840.10008.5.1.4.1.1.2");
+    set.set_string(tag(0x0008, 0x0018), Vr::Ui, "1.2.3.4.5");
+    set.set_string(tag(0x0010, 0x0010), Vr::Pn, "Doe^Jane");
+    set.set_string(tag(0x0010, 0x0020), Vr::Lo, "ID 1");
+    set.set(tag(0x0028, 0x0010), Vr::Us, Value::from_u16s(&[16]));
+    set.set(tag(0x0028, 0x0002), Vr::Us, Value::from_u16s(&[1]));
+    set.set(
+        tag(0x0008, 0x1140),
+        Vr::At,
+        Value::from_u16s(&[0x0010, 0x0010]),
+    );
+    set.set(tag(0x7FE0, 0x0010), Vr::Ow, Value::from_u16s(&[1, 2, 3, 4]));
+    let bytes = DicomFile::new(set, EXPLICIT_LE)
+        .expect("file")
+        .write()
+        .expect("bytes");
+
+    let mut path = std::env::temp_dir();
+    path.push(format!("dcm4rs-shared-values-{}.dcm", std::process::id()));
+    std::fs::write(&path, &bytes).expect("write");
+
+    let shared = DicomFile::read_file(&path).expect("read_file");
+    let owned = DicomFile::read(&bytes).expect("read");
+
+    assert_eq!(
+        shared.dataset.to_json().expect("json"),
+        owned.dataset.to_json().expect("json")
+    );
+    assert_eq!(
+        shared.dataset.formatted_lines().collect::<Vec<_>>(),
+        owned.dataset.formatted_lines().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        shared.dataset.to_endian(Endian::Big).expect("endian"),
+        owned.dataset.to_endian(Endian::Big).expect("endian")
+    );
+
+    let options = ReadOptions {
+        defer_size: 1024 * 1024,
+        ..ReadOptions::default()
+    };
+    assert_eq!(
+        DicomFile::read_file_with_options(&path, options).expect("options"),
+        DicomFile::read_with_options(&bytes, options).expect("options")
+    );
+    let dict = dcm4rs::PrivateDictionary::new();
+    assert_eq!(
+        DicomFile::read_file_with_private_dictionary(&path, &dict).expect("private dict"),
+        DicomFile::read_with_private_dictionary(&bytes, &dict).expect("private dict")
+    );
+    std::fs::remove_file(&path).expect("remove");
+}
