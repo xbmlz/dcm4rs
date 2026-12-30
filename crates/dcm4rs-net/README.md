@@ -64,6 +64,38 @@ async fn main() -> dcm4rs_net::Result<()> {
 For many associations, spawn a Tokio task per `serve_one` call, or move the blocking `Scp` to a
 dedicated thread or `spawn_blocking`.
 
+## A ready-to-use directory SCP
+
+`DirectoryArchive` implements `ScpHandler` on top of a directory of Part 10 files, so no
+application code is needed to accept studies and serve queries:
+
+```rust
+use std::sync::Arc;
+use dcm4rs_net::{DirectoryArchive, Scp};
+
+let archive = DirectoryArchive::new("/path/to/archive")?;
+let scp = Scp::bind_with("0.0.0.0:11112", Default::default(), Arc::new(archive))?;
+scp.serve(|error| eprintln!("association failed: {error}"))?;
+# Ok::<(), dcm4rs_net::Error>(())
+```
+
+C-STORE writes each instance as `<sop_instance_uid>.dcm` with an atomic rename; existing `.dcm`
+files are indexed on startup. C-FIND (Patient Root and Study Root, patient/study/series/image
+levels with `*`/`?` wildcard matching), C-GET, C-MOVE and Storage Commitment answer from those
+files. Register C-MOVE destinations with `with_move_destination` or `set_move_destination`, using
+the destination's AE title and `host:port`.
+
+The `dcm4rs-scp` binary wraps this up:
+
+```bash
+cargo run -p dcm4rs-net --bin dcm4rs-scp -- \
+    --directory /path/to/archive --listen 0.0.0.0:11112 \
+    --move-dest MYSCU=127.0.0.1:11113
+```
+
+`Scp::serve` spawns one thread per association. That is required for C-MOVE: the provider opens
+a second association to the move destination while the original C-MOVE association is active.
+
 ## Services
 
 The Verification service (C-ECHO), C-STORE, C-FIND, C-GET, C-MOVE, the Storage Commitment Push

@@ -325,7 +325,23 @@ scu.release()?;
 ```
 
 C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
-set over an accepted Storage presentation context. C-FIND queries go to `ScpHandler::find`, which
+set over an accepted Storage presentation context.
+
+For a ready-to-use provider, `DirectoryArchive` implements `ScpHandler` on top of a directory of
+Part 10 files: C-STORE writes each instance as `<sop_instance_uid>.dcm` with an atomic rename,
+and C-FIND (Patient Root / Study Root), C-GET, C-MOVE and Storage Commitment answer from the
+indexed files. The `dcm4rs-scp` binary starts one:
+
+```bash
+cargo run -p dcm4rs-net --bin dcm4rs-scp -- \
+    --directory /path/to/archive --listen 0.0.0.0:11112 \
+    --move-dest MYSCU=127.0.0.1:11113
+```
+
+`Scp::serve` accepts associations concurrently, which C-MOVE needs because it opens a second
+association to the move destination while the C-MOVE association is still active. Custom
+storage or query backends can implement `ScpHandler` instead. The rest of the service surface:
+ C-FIND queries go to `ScpHandler::find`, which
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
 returns the final status. `Scu::find_until` takes a callback that returns `bool` instead:
 returning `false` sends a C-CANCEL-RQ, and the provider ends its pending responses with status
@@ -409,7 +425,8 @@ JPEG-LS / JPEG 2000 / JPEG XL decoding.
 
 The `dcm4rs-net` package adds association negotiation, the Verification service (C-ECHO), C-STORE,
 C-FIND, C-GET, C-MOVE, the Storage Commitment Push Model, MPPS, N-GET and N-DELETE, as both
-requestor and provider.
+requestor and provider, plus `DirectoryArchive` and the `dcm4rs-scp` binary — a ready-to-use
+directory-backed storage and query/retrieve SCP.
 
 Where *dcm4rs* deliberately differs from *pydicom*, the difference is pinned by a test:
 

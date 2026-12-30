@@ -22,6 +22,8 @@
 #![deny(rust_2018_idioms)]
 #![warn(missing_docs)]
 
+pub mod archive;
+
 mod dimse;
 mod error;
 mod pdu;
@@ -35,6 +37,10 @@ mod sync;
 #[cfg(feature = "tokio")]
 mod asynchronous;
 
+pub use archive::{
+    DirectoryArchive, PATIENT_ROOT_FIND, PATIENT_ROOT_GET, PATIENT_ROOT_MOVE, STUDY_ROOT_FIND,
+    STUDY_ROOT_GET, STUDY_ROOT_MOVE,
+};
 pub use error::{Error, Result};
 pub use protocol::{
     image_box_uids, AcceptedContext, AsyncOperationsWindow, ContextProposal, Continue, FilmBox,

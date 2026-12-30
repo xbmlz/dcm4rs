@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `dcm4rs-net` now ships `DirectoryArchive`, a ready-to-use `ScpHandler` backed by a directory
+  of Part 10 files: C-STORE stores instances atomically, and C-FIND (Patient Root / Study Root),
+  C-GET, C-MOVE and Storage Commitment answer from the indexed files. The `dcm4rs-scp` binary
+  starts it from the command line, and `Scp::serve` accepts associations concurrently so C-MOVE's
+  destination sub-association is not blocked behind the original C-MOVE association.
+
 ### Changed
 
 - Writing a file no longer copies the data set. Ambiguous VRs are resolved while encoding
