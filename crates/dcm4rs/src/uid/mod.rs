@@ -10,6 +10,7 @@
 //! standing in for the `ValueError` pydicom raises: `Some(false)` and "not a transfer syntax"
 //! are different answers, and flattening them would lose the distinction.
 
+mod constants;
 mod generated;
 
 use std::fmt;
@@ -18,6 +19,7 @@ use std::str::FromStr;
 
 use crate::error::{Error, Result};
 
+pub use constants::*;
 pub use generated::Entry;
 
 /// Transfer syntaxes whose data set is not encapsulated (PS3.5 A.1 to A.4).
@@ -34,12 +36,6 @@ const DEFLATED: &[&str] = &[
     "1.2.840.10008.1.2.4.95",  // JPIP Referenced Deflate
     "1.2.840.10008.1.2.4.205", // JPIP HTJ2K Referenced Deflate
 ];
-
-/// Implicit VR Little Endian, the only transfer syntax that omits the VR.
-const IMPLICIT_VR_LITTLE_ENDIAN: &str = "1.2.840.10008.1.2";
-
-/// Explicit VR Big Endian, the only standard syntax that reads big-endian values.
-const EXPLICIT_VR_BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
 
 /// The root every DICOM-registered UID starts with.
 const DICOM_ROOT: &str = "1.2.840.10008.";

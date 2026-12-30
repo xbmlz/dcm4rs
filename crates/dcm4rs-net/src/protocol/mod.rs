@@ -52,17 +52,7 @@ pub(crate) const IMPLEMENTATION_VERSION: &str = "DCM4RS_NET_0.4";
 pub(crate) const MAX_PDU_LENGTH: u32 = 16384;
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const CONTEXT_ID: u8 = 1;
-/// The transfer syntaxes proposed by default and accepted by the default handler: the
-/// uncompressed little-endian syntaxes and the encapsulated ones this crate can produce.
-pub const SUPPORTED_TRANSFER_SYNTAXES: &[&str] = &[
-    "1.2.840.10008.1.2.1",     // Explicit VR Little Endian
-    "1.2.840.10008.1.2",       // Implicit VR Little Endian
-    "1.2.840.10008.1.2.5",     // RLE Lossless
-    "1.2.840.10008.1.2.4.50",  // JPEG Baseline
-    "1.2.840.10008.1.2.4.80",  // JPEG-LS Lossless
-    "1.2.840.10008.1.2.4.90",  // JPEG 2000 Lossless
-    "1.2.840.10008.1.2.4.110", // JPEG XL Lossless
-];
+pub(crate) use crate::SUPPORTED_TRANSFER_SYNTAXES;
 
 pub(crate) const CONTEXT_ACCEPTED: u8 = 0;
 pub(crate) const CONTEXT_ABSTRACT_SYNTAX_NOT_SUPPORTED: u8 = 3;

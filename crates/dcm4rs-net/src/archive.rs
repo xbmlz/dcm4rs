@@ -19,31 +19,25 @@ use crate::protocol::{
     StorageCommitmentFailure, StorageCommitmentRequest, StoreRequest, StoreResponse,
     STORAGE_COMMITMENT_PUSH_MODEL,
 };
-use crate::sop_class;
 use crate::{Error, Result};
 
 /// Patient Root Query/Retrieve Information Model - FIND.
-pub const PATIENT_ROOT_FIND: &str =
-    crate::sop_class::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+pub const PATIENT_ROOT_FIND: &str = dcm4rs::uid::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
 /// Patient Root Query/Retrieve Information Model - MOVE.
-pub const PATIENT_ROOT_MOVE: &str =
-    crate::sop_class::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_MOVE;
+pub const PATIENT_ROOT_MOVE: &str = dcm4rs::uid::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_MOVE;
 /// Patient Root Query/Retrieve Information Model - GET.
-pub const PATIENT_ROOT_GET: &str =
-    crate::sop_class::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_GET;
+pub const PATIENT_ROOT_GET: &str = dcm4rs::uid::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_GET;
 /// Study Root Query/Retrieve Information Model - FIND.
-pub const STUDY_ROOT_FIND: &str =
-    crate::sop_class::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+pub const STUDY_ROOT_FIND: &str = dcm4rs::uid::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
 /// Study Root Query/Retrieve Information Model - MOVE.
-pub const STUDY_ROOT_MOVE: &str =
-    crate::sop_class::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_MOVE;
+pub const STUDY_ROOT_MOVE: &str = dcm4rs::uid::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_MOVE;
 /// Study Root Query/Retrieve Information Model - GET.
-pub const STUDY_ROOT_GET: &str = crate::sop_class::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_GET;
+pub const STUDY_ROOT_GET: &str = dcm4rs::uid::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_GET;
 
 const QUERY_LEVEL: Tag = Tag::new(0x0008, 0x0052);
 const UNCOMPRESSED_SYNTAXES: &[&str] = &[
-    crate::sop_class::EXPLICIT_VR_LITTLE_ENDIAN,
-    crate::sop_class::IMPLICIT_VR_LITTLE_ENDIAN,
+    dcm4rs::uid::EXPLICIT_VR_LITTLE_ENDIAN,
+    dcm4rs::uid::IMPLICIT_VR_LITTLE_ENDIAN,
 ];
 
 /// Service classes the directory archive does not implement, so they are not accepted as
@@ -55,8 +49,8 @@ const NON_STORAGE_CLASSES: &[&str] = &[
     STUDY_ROOT_FIND,
     STUDY_ROOT_MOVE,
     STUDY_ROOT_GET,
-    sop_class::STORAGE_COMMITMENT_PUSH_MODEL,
-    crate::sop_class::MODALITY_WORKLIST_INFORMATION_MODEL_FIND,
+    dcm4rs::uid::STORAGE_COMMITMENT_PUSH_MODEL,
+    dcm4rs::uid::MODALITY_WORKLIST_INFORMATION_MODEL_FIND,
     crate::MPPS_SOP_CLASS,
     crate::BASIC_FILM_SESSION_SOP_CLASS,
     crate::BASIC_FILM_BOX_SOP_CLASS,
@@ -295,7 +289,7 @@ impl ScpHandler for DirectoryArchive {
         if is_qr_class(abstract_syntax) || abstract_syntax == STORAGE_COMMITMENT_PUSH_MODEL {
             return UNCOMPRESSED_SYNTAXES.contains(&transfer_syntax);
         }
-        sop_class::SUPPORTED_TRANSFER_SYNTAXES.contains(&transfer_syntax)
+        crate::SUPPORTED_TRANSFER_SYNTAXES.contains(&transfer_syntax)
     }
 
     fn supports_scu_role(&self, abstract_syntax: &str) -> bool {

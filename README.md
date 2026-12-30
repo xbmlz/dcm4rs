@@ -337,10 +337,10 @@ cargo run -p dcm4rs-net --bin dcm4rs-scp -- \
 
 `Scp::serve` accepts associations concurrently, which C-MOVE needs because it opens a second
 association to the move destination while the C-MOVE association is still active. Custom
-storage or query backends can implement `ScpHandler` instead; `dcm4rs_net::sop_class` provides
+storage or query backends can implement `ScpHandler` instead; `dcm4rs::uid` (re-exported as `dcm4rs_net::uid`) provides
 constants for all 306 PS3.6 SOP Classes and all transfer syntaxes, so applications do not have to
-write raw UID strings (for example `sop_class::CT_IMAGE_STORAGE`, `sop_class::VERIFICATION`,
-`sop_class::EXPLICIT_VR_LITTLE_ENDIAN`, `sop_class::SUPPORTED_TRANSFER_SYNTAXES`). C-STORE data
+write raw UID strings (for example `uid::CT_IMAGE_STORAGE`, `uid::VERIFICATION`, `uid::EXPLICIT_VR_LITTLE_ENDIAN`,
+`dcm4rs_net::SUPPORTED_TRANSFER_SYNTAXES`). C-STORE data
 sets are delivered to `ScpHandler::store`, and `Scu::store` sends a data set over an accepted
 Storage presentation context. The rest of the service surface:
 C-FIND queries go to `ScpHandler::find`, which

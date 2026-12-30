@@ -9,9 +9,9 @@
   C-GET, C-MOVE and Storage Commitment answer from the indexed files. The `dcm4rs-scp` binary
   starts it from the command line, and `Scp::serve` accepts associations concurrently so C-MOVE's
   destination sub-association is not blocked behind the original C-MOVE association.
-- `dcm4rs_net::sop_class` exposes generated constants for all 306 PS3.6 SOP Classes and all
-  transfer syntaxes, so applications implementing `ScpHandler` no longer need raw UID strings.
-  `SUPPORTED_TRANSFER_SYNTAXES` is also public.
+- `dcm4rs::uid` exposes generated constants for all 306 PS3.6 SOP Classes and all transfer
+  syntaxes, re-exported as `dcm4rs_net::uid`, so applications implementing `ScpHandler` no longer
+  need raw UID strings. `dcm4rs_net::SUPPORTED_TRANSFER_SYNTAXES` is also public.
 
 ### Fixed
 

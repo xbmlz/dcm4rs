@@ -12,7 +12,7 @@ pub(crate) use c_commands::*;
 pub(crate) use n_commands::*;
 
 /// Verification SOP Class (`1.2.840.10008.1.1`).
-pub(crate) const VERIFICATION_SOP_CLASS: &str = crate::sop_class::VERIFICATION;
+pub(crate) const VERIFICATION_SOP_CLASS: &str = dcm4rs::uid::VERIFICATION;
 
 pub(crate) const AFFECTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0002);
 pub(crate) const REQUESTED_SOP_CLASS_UID: Tag = Tag::new(0x0000, 0x0003);

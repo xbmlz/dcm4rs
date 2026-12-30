@@ -23,7 +23,21 @@
 #![warn(missing_docs)]
 
 pub mod archive;
-pub mod sop_class;
+
+/// PS3.6 SOP Class and Transfer Syntax UID constants, re-exported from [`dcm4rs::uid`].
+pub use dcm4rs::uid;
+
+/// The transfer syntaxes this crate can accept and produce by default: uncompressed little-endian
+/// plus the encapsulated syntaxes `dcm4rs` can encode.
+pub const SUPPORTED_TRANSFER_SYNTAXES: &[&str] = &[
+    uid::EXPLICIT_VR_LITTLE_ENDIAN,
+    uid::IMPLICIT_VR_LITTLE_ENDIAN,
+    uid::RLE_LOSSLESS,
+    uid::JPEG_BASELINE8_BIT,
+    uid::JPEGLS_LOSSLESS,
+    uid::JPEG2000_LOSSLESS,
+    uid::JPEGXL_LOSSLESS,
+];
 
 mod dimse;
 mod error;
