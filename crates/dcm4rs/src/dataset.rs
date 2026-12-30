@@ -396,19 +396,16 @@ fn display_name(tag: Tag) -> String {
 
 /// A short form of an element's value, as pydicom's `DataElement.repval` reports it.
 fn representation(element: &Element, endian: Endian, charset: Charset) -> String {
+    let raw = element.value.as_bytes();
     match &element.value {
         Value::Empty => String::new(),
-        Value::Bytes(bytes) if bytes.is_empty() => String::new(),
-        Value::Sequence(items) => format!("<Sequence, length {}>", items.len()),
-        Value::Fragments(fragments) => {
-            let bytes: usize = fragments.iter().map(Vec::len).sum();
-            if bytes > MAX_DISPLAY {
-                format!("Array of {bytes} elements")
-            } else {
-                format!("<{} fragments>", fragments.len())
+        Value::Bytes(_) | Value::Shared(..) => {
+            let Some(bytes) = raw else {
+                return String::new();
+            };
+            if bytes.is_empty() {
+                return String::new();
             }
-        }
-        Value::Bytes(bytes) => {
             if element.vr == Vr::Ui {
                 return element.string().map_or_else(
                     |_| String::new(),
@@ -448,6 +445,15 @@ fn representation(element: &Element, endian: Endian, charset: Charset) -> String
                 format!("Array of {} elements", bytes.len())
             } else {
                 format!("{bytes:?}")
+            }
+        }
+        Value::Sequence(items) => format!("<Sequence, length {}>", items.len()),
+        Value::Fragments(fragments) => {
+            let bytes: usize = fragments.iter().map(Vec::len).sum();
+            if bytes > MAX_DISPLAY {
+                format!("Array of {bytes} elements")
+            } else {
+                format!("<{} fragments>", fragments.len())
             }
         }
     }

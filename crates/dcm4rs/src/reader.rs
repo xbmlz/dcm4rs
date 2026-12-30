@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::Arc;
 
 use crate::charset::Charset;
 use crate::dataset::DataSet;
@@ -50,6 +51,11 @@ pub(crate) struct Reader<'a> {
     deferred: Vec<DeferredElement>,
     /// Sequence items currently being read, for [`ReadOptions::max_sequence_depth`].
     depth: usize,
+    /// Buffer the bytes came from, when the caller owns it and element values can share it
+    /// instead of copying their bytes.
+    shared: Option<Arc<Vec<u8>>>,
+    /// Offset of `data` inside `shared`, so element ranges address the shared buffer directly.
+    shared_base: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -74,7 +80,23 @@ impl<'a> Reader<'a> {
             duplicates: Vec::new(),
             deferred: Vec::new(),
             depth: 0,
+            shared: None,
+            shared_base: 0,
         }
+    }
+
+    pub(crate) fn new_shared(
+        data: &'a [u8],
+        shared: Arc<Vec<u8>>,
+        shared_base: usize,
+        syntax: TransferSyntax,
+        private_dictionary: Option<&'a PrivateDictionary>,
+        options: ReadOptions,
+    ) -> Self {
+        let mut reader = Self::new_with(data, syntax, private_dictionary, options);
+        reader.shared = Some(shared);
+        reader.shared_base = shared_base;
+        reader
     }
 
     pub(crate) const fn position(&self) -> usize {
@@ -249,11 +271,20 @@ impl<'a> Reader<'a> {
             });
             return Ok(None);
         } else {
-            let bytes = self.read_bytes(length as usize)?.to_vec();
+            let start = self.position;
+            let bytes = self.read_bytes(length as usize)?;
             if vr == Vr::Un {
                 vr = self.resolve_un_vr(tag, bytes.len());
             }
-            Value::from_bytes(bytes)
+            match &self.shared {
+                // The bytes are already in `shared`, which is kept alive by this Arc and by every
+                // element value pointing into it — no second allocation or copy for Pixel Data.
+                Some(buffer) => Value::shared(
+                    Arc::clone(buffer),
+                    (start + self.shared_base)..(self.position + self.shared_base),
+                ),
+                None => Value::from_bytes(bytes),
+            }
         };
         Ok(Some(Element::new(tag, vr, value)))
     }
@@ -591,6 +622,35 @@ impl DataSet {
         private_dictionary: Option<&PrivateDictionary>,
         options: ReadOptions,
     ) -> Result<(Self, Vec<crate::reader::DeferredElement>)> {
+        Self::read_inner_with_deferred_shared(bytes, None, syntax, private_dictionary, options)
+    }
+
+    /// Read a data set starting `base` bytes into an owned buffer, letting byte values share it
+    /// instead of copying them.
+    pub(crate) fn read_owned_with_deferred(
+        bytes: &[u8],
+        buffer: Arc<Vec<u8>>,
+        base: usize,
+        syntax: TransferSyntax,
+        private_dictionary: Option<&PrivateDictionary>,
+        options: ReadOptions,
+    ) -> Result<(Self, Vec<crate::reader::DeferredElement>)> {
+        Self::read_inner_with_deferred_shared(
+            bytes,
+            Some((buffer, base)),
+            syntax,
+            private_dictionary,
+            options,
+        )
+    }
+
+    fn read_inner_with_deferred_shared(
+        bytes: &[u8],
+        shared: Option<(Arc<Vec<u8>>, usize)>,
+        syntax: TransferSyntax,
+        private_dictionary: Option<&PrivateDictionary>,
+        options: ReadOptions,
+    ) -> Result<(Self, Vec<crate::reader::DeferredElement>)> {
         if syntax == TransferSyntax::DeflatedExplicitVrLittleEndian {
             let mut decoder = flate2::read::DeflateDecoder::new(bytes);
             let mut inflated = Vec::new();
@@ -618,6 +678,7 @@ impl DataSet {
                     });
                 }
             }
+            // Deflate produces a new buffer, so element values cannot share the caller's.
             let mut reader = Reader::new_with(
                 &inflated,
                 TransferSyntax::ExplicitVrLittleEndian,
@@ -628,7 +689,12 @@ impl DataSet {
             let deferred = reader.deferred().to_vec();
             return Ok((set, deferred));
         }
-        let mut reader = Reader::new_with(bytes, syntax, private_dictionary, options);
+        let mut reader = match shared {
+            Some((buffer, base)) => {
+                Reader::new_shared(bytes, buffer, base, syntax, private_dictionary, options)
+            }
+            None => Reader::new_with(bytes, syntax, private_dictionary, options),
+        };
         let set = reader.read_data_set(bytes.len(), false)?;
         let deferred = reader.deferred().to_vec();
         Ok((set, deferred))

@@ -81,16 +81,16 @@ fn element_to_json(element: &Element, endian: Endian) -> Result<Json> {
                 .collect::<Result<Vec<_>>>()?;
             object.insert("Value".to_string(), Json::Array(values));
         }
-        Value::Bytes(_) if is_binary(element.vr) => {
+        Value::Bytes(_) | Value::Shared(..) if is_binary(element.vr) => {
             object.insert(
                 "InlineBinary".to_string(),
                 Json::String(base64_encode(element.raw_value())),
             );
         }
-        Value::Bytes(_) if element.vr == Vr::Pn => {
+        Value::Bytes(_) | Value::Shared(..) if element.vr == Vr::Pn => {
             object.insert("Value".to_string(), Json::Array(person_names(element)?));
         }
-        Value::Bytes(_) if element.vr == Vr::At => {
+        Value::Bytes(_) | Value::Shared(..) if element.vr == Vr::At => {
             let values = element
                 .tags(endian)?
                 .into_iter()
@@ -98,7 +98,7 @@ fn element_to_json(element: &Element, endian: Endian) -> Result<Json> {
                 .collect();
             object.insert("Value".to_string(), Json::Array(values));
         }
-        Value::Bytes(_) if element.vr.is_string() => {
+        Value::Bytes(_) | Value::Shared(..) if element.vr.is_string() => {
             let values = element
                 .string_values()?
                 .into_iter()
@@ -106,7 +106,7 @@ fn element_to_json(element: &Element, endian: Endian) -> Result<Json> {
                 .collect();
             object.insert("Value".to_string(), Json::Array(values));
         }
-        Value::Bytes(_) => {
+        Value::Bytes(_) | Value::Shared(..) => {
             object.insert("Value".to_string(), Json::Array(numbers(element, endian)?));
         }
     }

@@ -165,6 +165,7 @@ fn value_size(value: &Value) -> usize {
         Value::Empty => 0,
         // The extra byte covers the padding an odd-length value gets.
         Value::Bytes(bytes) => bytes.len() + 1,
+        Value::Shared(_, range) => range.len() + 1,
         Value::Sequence(items) => items.iter().map(|item| 12 + estimated_size(item)).sum(),
         Value::Fragments(fragments) => fragments.iter().map(|fragment| 12 + fragment.len()).sum(),
     }
@@ -206,7 +207,7 @@ fn write_element(
     // Byte values are the bulk of a file — Pixel Data above all — and they are written straight
     // into `out`. Building them in a temporary buffer first, as the other values are, copies
     // every pixel twice.
-    if let Value::Bytes(bytes) = &element.value {
+    if let Some(bytes) = element.value.as_bytes() {
         if vr.is_sequence() {
             return Err(Error::InvalidData {
                 offset: 0,
@@ -274,14 +275,14 @@ fn body_bytes(
 ) -> Result<Vec<u8>> {
     match &element.value {
         Value::Empty => Ok(Vec::new()),
-        Value::Bytes(bytes) => {
+        Value::Bytes(_) | Value::Shared(..) => {
             if vr.is_sequence() {
                 return Err(Error::InvalidData {
                     offset: 0,
                     reason: "sequence element holding a byte value",
                 });
             }
-            let mut padded = bytes.clone();
+            let mut padded = element.value.as_bytes().unwrap_or(&[]).to_vec();
             if padded.len() % 2 == 1 {
                 padded.push(vr.padding());
             }

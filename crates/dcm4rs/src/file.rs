@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::dataset::DataSet;
 use crate::dictionary::tags;
@@ -93,6 +94,17 @@ impl DicomFile {
         Self::read_inner(bytes, None, ReadOptions::default())
     }
 
+    /// Read from an owned buffer, sharing its bytes with large element values instead of copying
+    /// them.
+    pub(crate) fn read_owned(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        Self::read_inner_shared(
+            &bytes,
+            Some(Arc::clone(&bytes)),
+            None,
+            ReadOptions::default(),
+        )
+    }
+
     /// Read a Part 10 file, applying [`ReadOptions`].
     pub fn read_with_options(bytes: &[u8], options: ReadOptions) -> Result<Self> {
         Self::read_inner(bytes, None, options)
@@ -146,6 +158,15 @@ impl DicomFile {
         private_dictionary: Option<&PrivateDictionary>,
         options: ReadOptions,
     ) -> Result<Self> {
+        Self::read_inner_shared(bytes, None, private_dictionary, options)
+    }
+
+    fn read_inner_shared(
+        bytes: &[u8],
+        shared: Option<Arc<Vec<u8>>>,
+        private_dictionary: Option<&PrivateDictionary>,
+        options: ReadOptions,
+    ) -> Result<Self> {
         if bytes.len() < DICM_OFFSET + 4 || &bytes[DICM_OFFSET..DICM_OFFSET + 4] != b"DICM" {
             if !options.no_preamble {
                 return Err(Error::InvalidData {
@@ -153,7 +174,7 @@ impl DicomFile {
                     reason: "missing DICM prefix",
                 });
             }
-            return Self::read_bare_data_set(bytes, private_dictionary, options);
+            return Self::read_bare_data_set(bytes, shared, private_dictionary, options);
         }
         let mut preamble = [0u8; PREAMBLE_LENGTH];
         preamble.copy_from_slice(&bytes[..PREAMBLE_LENGTH]);
@@ -167,12 +188,23 @@ impl DicomFile {
         }
         let dataset_start = meta_start + reader.position();
         let syntax = transfer_syntax_from_meta(&meta)?;
-        let (dataset, mut deferred) = DataSet::read_inner_with_deferred(
-            &bytes[dataset_start..],
-            syntax,
-            private_dictionary,
-            options,
-        )?;
+        let dataset_bytes = &bytes[dataset_start..];
+        let (dataset, mut deferred) = match shared {
+            Some(buffer) => DataSet::read_owned_with_deferred(
+                dataset_bytes,
+                buffer,
+                dataset_start,
+                syntax,
+                private_dictionary,
+                options,
+            )?,
+            None => DataSet::read_inner_with_deferred(
+                dataset_bytes,
+                syntax,
+                private_dictionary,
+                options,
+            )?,
+        };
         // The reader counted from the start of the data set; the source is the whole file.
         for element in &mut deferred {
             element.offset += dataset_start;
@@ -198,12 +230,22 @@ impl DicomFile {
     /// while reading, so encoding the file again writes the wrapper the stream was missing.
     fn read_bare_data_set(
         bytes: &[u8],
+        shared: Option<Arc<Vec<u8>>>,
         private_dictionary: Option<&PrivateDictionary>,
         options: ReadOptions,
     ) -> Result<Self> {
         let syntax = options.assumed_syntax;
-        let (dataset, deferred) =
-            DataSet::read_inner_with_deferred(bytes, syntax, private_dictionary, options)?;
+        let (dataset, deferred) = match shared {
+            Some(buffer) => DataSet::read_owned_with_deferred(
+                bytes,
+                buffer,
+                0,
+                syntax,
+                private_dictionary,
+                options,
+            )?,
+            None => DataSet::read_inner_with_deferred(bytes, syntax, private_dictionary, options)?,
+        };
         let mut meta = DataSet::new();
         meta.set(
             tags::TRANSFER_SYNTAX_UID,
@@ -228,14 +270,15 @@ impl DicomFile {
     /// Read a Part 10 file from disk.
     pub fn read_file(path: impl AsRef<Path>) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(|err| Error::Io(err.to_string()))?;
-        Self::read(&bytes)
+        Self::read_owned(Arc::new(bytes))
     }
 
     /// Read a Part 10 file from disk, applying [`ReadOptions`].
     pub fn read_file_with_options(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let bytes = std::fs::read(&path).map_err(|err| Error::Io(err.to_string()))?;
-        let mut file = Self::read_with_options(&bytes, options)?;
+        let bytes = Arc::new(bytes);
+        let mut file = Self::read_inner_shared(&bytes, Some(Arc::clone(&bytes)), None, options)?;
         if !file.deferred.is_empty() {
             // Re-open the file on demand rather than hold a copy of it in memory.
             file.source = Some(Source::Path(path));
@@ -249,7 +292,13 @@ impl DicomFile {
         private_dictionary: &PrivateDictionary,
     ) -> Result<Self> {
         let bytes = std::fs::read(path).map_err(|err| Error::Io(err.to_string()))?;
-        Self::read_with_private_dictionary(&bytes, private_dictionary)
+        let bytes = Arc::new(bytes);
+        Self::read_inner_shared(
+            &bytes,
+            Some(Arc::clone(&bytes)),
+            Some(private_dictionary),
+            ReadOptions::default(),
+        )
     }
 
     /// The transfer syntax declared by `(0002,0010)`.
