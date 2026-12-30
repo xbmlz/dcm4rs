@@ -8,7 +8,7 @@ use dcm4rs_net::{
     SopClassExtendedNegotiation,
 };
 
-const VERIFICATION: &str = "1.2.840.10008.5.1.4.1.1.1";
+const VERIFICATION: &str = "1.2.840.10008.1.1";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 
 struct ExtendedHandler;

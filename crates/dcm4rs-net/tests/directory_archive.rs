@@ -12,7 +12,7 @@ use dcm4rs_net::{
 };
 
 const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
-const VERIFICATION: &str = "1.2.840.10008.5.1.4.1.1.1";
+const VERIFICATION: &str = "1.2.840.10008.1.1";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 const QUERY_LEVEL: Tag = Tag::new(0x0008, 0x0052);
 const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);

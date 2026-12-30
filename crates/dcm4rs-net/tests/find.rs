@@ -6,7 +6,7 @@ use std::thread;
 use dcm4rs::{DataSet, Tag, Value, Vr};
 use dcm4rs_net::{ContextProposal, FindRequest, Scp, ScpConfig, ScpHandler, Scu, ScuConfig};
 
-const VERIFICATION: &str = "1.2.840.10008.5.1.4.1.1.1";
+const VERIFICATION: &str = "1.2.840.10008.1.1";
 const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
 const PATIENT_NAME: Tag = Tag::new(0x0010, 0x0010);

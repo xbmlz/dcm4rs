@@ -9,6 +9,15 @@
   C-GET, C-MOVE and Storage Commitment answer from the indexed files. The `dcm4rs-scp` binary
   starts it from the command line, and `Scp::serve` accepts associations concurrently so C-MOVE's
   destination sub-association is not blocked behind the original C-MOVE association.
+- `dcm4rs_net::sop_class` exposes generated constants for all 306 PS3.6 SOP Classes and all
+  transfer syntaxes, so applications implementing `ScpHandler` no longer need raw UID strings.
+  `SUPPORTED_TRANSFER_SYNTAXES` is also public.
+
+### Fixed
+
+- `dcm4rs-net` used `1.2.840.10008.5.1.4.1.1.1` (Computed Radiography Image Storage) as its
+  Verification SOP Class UID instead of the PS3.6 value `1.2.840.10008.1.1`. Associations between
+  two `dcm4rs-net` peers worked, but C-ECHO with other DICOM implementations failed.
 
 ### Changed
 

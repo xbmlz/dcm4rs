@@ -324,9 +324,6 @@ scu.release()?;
 # Ok::<(), dcm4rs_net::Error>(())
 ```
 
-C-STORE data sets are delivered to an `ScpHandler` implementation, and `Scu::store` sends a data
-set over an accepted Storage presentation context.
-
 For a ready-to-use provider, `DirectoryArchive` implements `ScpHandler` on top of a directory of
 Part 10 files: C-STORE writes each instance as `<sop_instance_uid>.dcm` with an atomic rename,
 and C-FIND (Patient Root / Study Root), C-GET, C-MOVE and Storage Commitment answer from the
@@ -340,8 +337,13 @@ cargo run -p dcm4rs-net --bin dcm4rs-scp -- \
 
 `Scp::serve` accepts associations concurrently, which C-MOVE needs because it opens a second
 association to the move destination while the C-MOVE association is still active. Custom
-storage or query backends can implement `ScpHandler` instead. The rest of the service surface:
- C-FIND queries go to `ScpHandler::find`, which
+storage or query backends can implement `ScpHandler` instead; `dcm4rs_net::sop_class` provides
+constants for all 306 PS3.6 SOP Classes and all transfer syntaxes, so applications do not have to
+write raw UID strings (for example `sop_class::CT_IMAGE_STORAGE`, `sop_class::VERIFICATION`,
+`sop_class::EXPLICIT_VR_LITTLE_ENDIAN`, `sop_class::SUPPORTED_TRANSFER_SYNTAXES`). C-STORE data
+sets are delivered to `ScpHandler::store`, and `Scu::store` sends a data set over an accepted
+Storage presentation context. The rest of the service surface:
+C-FIND queries go to `ScpHandler::find`, which
 returns the matching data sets; `Scu::find` invokes a callback for each pending response and
 returns the final status. `Scu::find_until` takes a callback that returns `bool` instead:
 returning `false` sends a C-CANCEL-RQ, and the provider ends its pending responses with status

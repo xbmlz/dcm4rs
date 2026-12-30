@@ -23,6 +23,7 @@
 #![warn(missing_docs)]
 
 pub mod archive;
+pub mod sop_class;
 
 mod dimse;
 mod error;

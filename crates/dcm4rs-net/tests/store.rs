@@ -8,7 +8,7 @@ use dcm4rs_net::{
     ContextProposal, Scp, ScpConfig, ScpHandler, Scu, ScuConfig, StoreRequest, StoreResponse,
 };
 
-const VERIFICATION: &str = "1.2.840.10008.5.1.4.1.1.1";
+const VERIFICATION: &str = "1.2.840.10008.1.1";
 const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
 const INSTANCE: &str = "1.2.3.4.5.6.7.8.9";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
