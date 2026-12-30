@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797438852740,
+  "lastUpdate": 1798622538874,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -467,6 +467,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1016875,
             "range": "± 16890",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "06cff764d4ae0a0b2c78e75ea4d4bae6bd41d308",
+          "message": "Share the file read buffer with large element values (#81)\n\n* Share the file read buffer with large element values\n\n`DicomFile::read_file` read the whole file into a `Vec<u8>` and then copied\nevery element value out of it with `to_vec()`. On a 512x512 image that meant\ntwo 524 KB allocations alive at once, so every iteration paid for a fresh\nmmap and 128 page faults for the copy on top of reading the file.\n\n`Value` now has an internal `Shared(Arc<Vec<u8>>, Range<usize>)` variant, so\nan owned-buffer read points element values directly into the buffer it read,\nand `as_bytes_mut` detaches an element only when it is actually mutated.\n`Value::PartialEq` compares owned and shared byte values by content, so a\nfile read from disk still equals one read from memory.\n\nCo-Authored-By: the model 5.2 <noreply@anthropic.com>\n\n* Test shared values through every public consumer\n\nCo-Authored-By: the model 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: the model 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T17:19:51+08:00",
+          "tree_id": "8fec1f9b017bd8eddb9946c8cf048d52a040297a",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/06cff764d4ae0a0b2c78e75ea4d4bae6bd41d308"
+        },
+        "date": 1798622538340,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 590,
+            "range": "± 14",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 587,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 53,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 3,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 17,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 90,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 37296,
+            "range": "± 2846",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 922322,
+            "range": "± 46086",
             "unit": "ns/iter"
           }
         ]
