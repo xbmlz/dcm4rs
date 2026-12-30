@@ -427,7 +427,7 @@ fn matches_query(query: &DataSet, candidate: &DataSet) -> bool {
         let Ok(text) = value.string() else {
             return element.raw_value() == value.raw_value();
         };
-        wildcard_match(&pattern, &text)
+        wildcard_match(pattern, text)
     })
 }
 
