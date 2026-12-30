@@ -17,6 +17,10 @@
   operation that counts every nested sequence item, so a lazy parser (pydicom keeps sequence
   elements as `RawDataElement` until accessed) is timed for the work an eager one does during
   `parse`; under `parse` + `walk`, dcm4rs is the fastest on the deep case.
+- `DicomFile::read_file` no longer copies large element values out of the buffer it read. Values
+  share that buffer through an `Arc` and detach only if mutated, so reading a 524 KB Pixel Data
+  element allocates once instead of twice. `Value::PartialEq` compares owned and shared byte
+  values by content, so files read from disk and from memory stay equal.
 
 ## 0.6.0 — 2026-12-15
 

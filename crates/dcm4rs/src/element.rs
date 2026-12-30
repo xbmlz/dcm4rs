@@ -43,6 +43,10 @@ impl Element {
             Value::Bytes(bytes) if from != to => {
                 Value::from_bytes(transcode_bytes(bytes, self.vr)?)
             }
+            Value::Shared(..) if from != to => {
+                let bytes = self.value.as_bytes().unwrap_or(&[]);
+                Value::from_bytes(transcode_bytes(bytes, self.vr)?)
+            }
             _ => self.value.clone(),
         };
         Ok(Self {

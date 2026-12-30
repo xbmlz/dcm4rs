@@ -1006,3 +1006,51 @@ fn streamed_reads_stop_at_the_size_limit() {
     DicomFile::read_from_with_options(std::io::Cursor::new(bytes), unbounded)
         .expect("usize::MAX disables the limit");
 }
+
+#[test]
+fn read_file_shares_its_buffer_without_aliasing_mutations() {
+    let mut set = DataSet::new();
+    set.set_string(tag(0x0008, 0x0016), Vr::Ui, "1.2.840.10008.5.1.4.1.1.2");
+    set.set_string(tag(0x0008, 0x0018), Vr::Ui, "1.2.3.4.5");
+    set.set_string(tag(0x0010, 0x0010), Vr::Pn, "Doe^Jane");
+    set.set(tag(0x7FE0, 0x0010), Vr::Ow, Value::from_u16s(&[1, 2, 3, 4]));
+    let bytes = DicomFile::new(set, EXPLICIT_LE)
+        .expect("file")
+        .write()
+        .expect("bytes");
+
+    let mut path = std::env::temp_dir();
+    path.push(format!("dcm4rs-shared-buffer-{}.dcm", std::process::id()));
+    std::fs::write(&path, &bytes).expect("write");
+
+    let from_disk = DicomFile::read_file(&path).expect("read_file");
+    let from_bytes = DicomFile::read(&bytes).expect("read");
+    // A shared value compares equal to an owned one with the same bytes.
+    assert_eq!(from_disk, from_bytes);
+    assert_eq!(from_disk.write().expect("write"), bytes);
+
+    // Mutating one element detaches it from the shared buffer; its siblings are untouched.
+    let mut from_disk = from_disk;
+    let name = from_disk
+        .dataset
+        .get_mut(tag(0x0010, 0x0010))
+        .expect("name");
+    name.value.as_bytes_mut().expect("bytes")[0] = b'X';
+    assert_eq!(
+        from_disk.dataset.string(tag(0x0010, 0x0010)).expect("name"),
+        "Xoe^Jane"
+    );
+    assert_eq!(
+        from_disk
+            .dataset
+            .element(tag(0x7FE0, 0x0010))
+            .expect("pixels")
+            .raw_value(),
+        from_bytes
+            .dataset
+            .element(tag(0x7FE0, 0x0010))
+            .expect("pixels")
+            .raw_value()
+    );
+    std::fs::remove_file(&path).expect("remove");
+}

@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::sync::Arc;
+
 use crate::dataset::DataSet;
 use crate::tag::Tag;
 
@@ -6,7 +9,7 @@ use crate::tag::Tag;
 /// Values are always stored as the bytes that appear in the standard; the constructors in this
 /// crate encode little endian, while bytes read from a big-endian transfer syntax are stored
 /// as-is by the parser and decoded later through [`crate::Endian`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub enum Value {
     /// No value (zero length).
@@ -15,6 +18,9 @@ pub enum Value {
     /// Raw bytes; multiple values are stored consecutively per VR semantics (text separated by
     /// `\`, numbers as fixed-length sequences).
     Bytes(Vec<u8>),
+    /// Raw bytes shared with the buffer a file was read into, so parsing a large element (such
+    /// as Pixel Data) does not copy it. Behaves exactly like [`Self::Bytes`] from the outside.
+    Shared(Arc<Vec<u8>>, Range<usize>),
     /// A sequence value (VR = `SQ`).
     Sequence(Vec<DataSet>),
     /// Encapsulated pixel data: one entry per fragment item, the first being the Basic Offset
@@ -35,6 +41,15 @@ impl Value {
             Self::Empty
         } else {
             Self::Bytes(bytes)
+        }
+    }
+
+    /// Build from a slice of a shared buffer without copying it.
+    pub(crate) fn shared(buffer: Arc<Vec<u8>>, range: Range<usize>) -> Self {
+        if range.is_empty() {
+            Self::Empty
+        } else {
+            Self::Shared(buffer, range)
         }
     }
 
@@ -116,6 +131,7 @@ impl Value {
         match self {
             Self::Empty => 0,
             Self::Bytes(bytes) => bytes.len(),
+            Self::Shared(_, range) => range.len(),
             Self::Sequence(items) => items.len(),
             Self::Fragments(fragments) => fragments.iter().map(Vec::len).sum(),
         }
@@ -126,6 +142,7 @@ impl Value {
         match self {
             Self::Empty => true,
             Self::Bytes(bytes) => bytes.is_empty(),
+            Self::Shared(_, range) => range.is_empty(),
             Self::Sequence(items) => items.is_empty(),
             Self::Fragments(fragments) => fragments.is_empty(),
         }
@@ -135,12 +152,20 @@ impl Value {
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Bytes(bytes) => Some(bytes),
+            Self::Shared(buffer, range) => Some(&buffer[range.clone()]),
             _ => None,
         }
     }
 
     /// Mutable raw bytes; `None` for non-byte values.
+    ///
+    /// A shared value is detached into an owned `Vec` first, so callers can mutate it without
+    /// changing any other element that shares the same buffer.
     pub fn as_bytes_mut(&mut self) -> Option<&mut Vec<u8>> {
+        if let Self::Shared(buffer, range) = self {
+            let detached = buffer[range.clone()].to_vec();
+            *self = Self::Bytes(detached);
+        }
         match self {
             Self::Bytes(bytes) => Some(bytes),
             _ => None,
@@ -189,6 +214,24 @@ impl Value {
         matches!(self, Self::Fragments(_))
     }
 }
+
+impl PartialEq for Value {
+    /// Byte values compare by content, whether they are owned or share a file buffer.
+    fn eq(&self, other: &Self) -> bool {
+        match (self.as_bytes(), other.as_bytes()) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => match (self, other) {
+                (Self::Empty, Self::Empty) => true,
+                (Self::Sequence(left), Self::Sequence(right)) => left == right,
+                (Self::Fragments(left), Self::Fragments(right)) => left == right,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Value {}
 
 fn encode<T: Copy, const N: usize>(values: &[T], to_bytes: fn(T) -> [u8; N]) -> Vec<u8> {
     values.iter().copied().flat_map(to_bytes).collect()
