@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798624921640,
+  "lastUpdate": 1798627876792,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -623,6 +623,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1462149,
             "range": "± 24126",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a273a600b4978e138d32b447f03586dd7cc1c765",
+          "message": "Add a directory-backed, ready-to-use DICOM SCP (#82)\n\n* Add a directory-backed, ready-to-use DICOM SCP\n\n`DirectoryArchive` implements `ScpHandler` on top of a directory of Part 10\nfiles: C-STORE writes each instance atomically as `<sop_instance_uid>.dcm`,\nand C-FIND (Patient Root / Study Root), C-GET, C-MOVE and Storage Commitment\nanswer from the indexed files. Existing .dcm files are indexed on startup.\nThe `dcm4rs-scp` binary starts it from the command line.\n\n`Scp::serve` accepts associations concurrently, which C-MOVE needs because\nthe provider opens a second association to the move destination while the\noriginal C-MOVE association is still active.\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Remove needless borrows flagged by Clippy on Linux\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n* Cover archive error paths and CLI argument parsing\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n\n---------\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T18:49:06+08:00",
+          "tree_id": "60a315f08ae4e3e60de2e72a2b521dec74f3574c",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/a273a600b4978e138d32b447f03586dd7cc1c765"
+        },
+        "date": 1798627876173,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 589,
+            "range": "± 12",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 570,
+            "range": "± 11",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 53,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 3,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 16,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 87,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 35255,
+            "range": "± 2610",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 864460,
+            "range": "± 10353",
             "unit": "ns/iter"
           }
         ]
