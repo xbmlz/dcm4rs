@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798622538874,
+  "lastUpdate": 1798624921640,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -545,6 +545,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 922322,
             "range": "± 46086",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "chenxc",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "997909544@qq.com",
+            "name": "chenxc",
+            "username": "xbmlz"
+          },
+          "distinct": true,
+          "id": "c5583941c0bb5244450dd5f53bfe147f2b8a09c6",
+          "message": "Record the DCMTK comparison fix in the changelog\n\nCo-Authored-By: the model 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-30T17:59:38+08:00",
+          "tree_id": "5e44da0482ecdb59cc7fd2354217ae45f39baec1",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/c5583941c0bb5244450dd5f53bfe147f2b8a09c6"
+        },
+        "date": 1798624921311,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 597,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 623,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 78,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 37,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 113,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 56872,
+            "range": "± 3178",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1462149,
+            "range": "± 24126",
             "unit": "ns/iter"
           }
         ]
