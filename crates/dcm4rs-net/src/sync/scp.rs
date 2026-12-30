@@ -39,18 +39,45 @@ impl Scp {
         Ok(self.listener.local_addr()?)
     }
 
+    /// Accept connections forever, spawning one thread per association.
+    ///
+    /// Errors from an individual association are passed to `on_error`; the accept loop keeps
+    /// running. Concurrent associations are required by C-MOVE, which opens a second association
+    /// to the move destination while the original C-MOVE association is still active.
+    pub fn serve<F>(self, on_error: F) -> Result<()>
+    where
+        F: Fn(Error) + Send + Sync + 'static,
+    {
+        let on_error = Arc::new(on_error);
+        loop {
+            let (stream, _) = self.listener.accept()?;
+            let config = self.config.clone();
+            let handler = Arc::clone(&self.handler);
+            let on_error = Arc::clone(&on_error);
+            thread::spawn(move || {
+                if let Err(error) = serve_stream(stream, &config, handler.as_ref()) {
+                    on_error(error);
+                }
+            });
+        }
+    }
+
     /// Accept one connection and serve its association.
     pub fn serve_one(&self) -> Result<()> {
         let (stream, _) = self.listener.accept()?;
-        stream.set_read_timeout(self.config.timeout)?;
-        stream.set_write_timeout(self.config.timeout)?;
-        #[cfg(feature = "tls")]
-        let mut stream = match &self.config.tls {
-            Some(tls) => Stream::Server(Box::new(crate::tls::accept(stream, tls)?)),
-            None => Stream::Plain(stream),
-        };
-        #[cfg(not(feature = "tls"))]
-        let mut stream = Stream::Plain(stream);
-        serve_connection(&mut stream, &self.config, self.handler.as_ref())
+        serve_stream(stream, &self.config, self.handler.as_ref())
     }
+}
+
+fn serve_stream(stream: TcpStream, config: &ScpConfig, handler: &dyn ScpHandler) -> Result<()> {
+    stream.set_read_timeout(config.timeout)?;
+    stream.set_write_timeout(config.timeout)?;
+    #[cfg(feature = "tls")]
+    let mut stream = match &config.tls {
+        Some(tls) => Stream::Server(Box::new(crate::tls::accept(stream, tls)?)),
+        None => Stream::Plain(stream),
+    };
+    #[cfg(not(feature = "tls"))]
+    let mut stream = Stream::Plain(stream);
+    serve_connection(&mut stream, config, handler)
 }
