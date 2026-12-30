@@ -9,6 +9,9 @@
   C-GET, C-MOVE and Storage Commitment answer from the indexed files. The `dcm4rs-scp` binary
   starts it from the command line, and `Scp::serve` accepts associations concurrently so C-MOVE's
   destination sub-association is not blocked behind the original C-MOVE association.
+- `crates/dcm4rs-net/examples` adds runnable programs for the common SCU and SCP operations:
+  `scp_directory`, `scp_store`, `scu_echo`, `scu_store`, `scu_find`, `scu_get`, `scu_move`,
+  `scu_worklist`, `scu_storage_commitment` and `scu_cancel_find`.
 - `dcm4rs::uid` exposes generated constants for all 306 PS3.6 SOP Classes and all transfer
   syntaxes, re-exported as `dcm4rs_net::uid`, so applications implementing `ScpHandler` no longer
   need raw UID strings. `dcm4rs_net::SUPPORTED_TRANSFER_SYNTAXES` is also public.

@@ -161,6 +161,30 @@ dcm4rs-net = { path = "crates/dcm4rs-net", features = ["tokio"] }
 
 Rust 1.88 or newer is required.
 
+## Examples
+
+`crates/dcm4rs-net/examples` has runnable programs for the common SCU and SCP operations:
+
+| Example | What it does |
+|---|---|
+| `scp_directory` | Directory-backed C-ECHO / C-STORE / C-FIND / C-GET / C-MOVE / Storage Commitment SCP (same as `dcm4rs-scp`) |
+| `scp_store` | Custom `ScpHandler` that accepts C-STORE and writes files itself |
+| `scu_echo` | C-ECHO |
+| `scu_store` | C-STORE a local Part 10 file |
+| `scu_find` | C-FIND on Patient Root / Study Root with wildcard matching |
+| `scu_get` | C-GET instances and write them to a directory |
+| `scu_move` | C-MOVE to a registered destination AE title |
+| `scu_worklist` | Modality Worklist C-FIND |
+| `scu_storage_commitment` | Storage Commitment N-ACTION / N-EVENT-REPORT |
+| `scu_cancel_find` | C-CANCEL-FIND-RQ after a limited number of responses |
+
+Run any of them with `cargo run -p dcm4rs-net --example <name> -- [args...]`; each prints its usage when called without arguments. For example, to try a full round trip locally:
+
+```bash
+cargo run -p dcm4rs-net --example scp_directory -- /tmp/archive 127.0.0.1:11112
+cargo run -p dcm4rs-net --example scu_echo -- 127.0.0.1:11112
+```
+
 ## Development
 
 ```bash
