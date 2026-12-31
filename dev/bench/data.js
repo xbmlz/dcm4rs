@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798647594493,
+  "lastUpdate": 1798679498746,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -935,6 +935,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 1496511,
             "range": "± 24563",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "chenxc",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "997909544@qq.com",
+            "name": "chenxc",
+            "username": "xbmlz"
+          },
+          "distinct": true,
+          "id": "f91fccbb398f1fe47a834488032f54e5ba0edd81",
+          "message": "Update the work-in-progress note for the completed network layer\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T09:09:18+08:00",
+          "tree_id": "59c82881ac707f68432b7d2c45ecd207210c3906",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/f91fccbb398f1fe47a834488032f54e5ba0edd81"
+        },
+        "date": 1798679497865,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 620,
+            "range": "± 5",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 619,
+            "range": "± 16",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 57,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 3,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 18,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 93,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 39847,
+            "range": "± 1224",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 984291,
+            "range": "± 32544",
             "unit": "ns/iter"
           }
         ]
