@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798679498746,
+  "lastUpdate": 1798680873557,
   "repoUrl": "https://github.com/xbmlz/dcm4rs",
   "entries": {
     "Benchmark": [
@@ -1013,6 +1013,84 @@ window.BENCHMARK_DATA = {
             "name": "fileset/records_100",
             "value": 984291,
             "range": "± 32544",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "997909544@qq.com",
+            "name": "xchen",
+            "username": "xbmlz"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "73494bc33a11c0d1a1ed5ad428136f1a4d753fd2",
+          "message": "Implement PS3.4 C-FIND matching and add async/TLS examples (#86)\n\n`DirectoryArchive` now matches date/time ranges (`A-B`, `A-`, `-B` for DA,\nTM, DT), Person Name components (`^`-separated) and multi-valued (`\\`)\nattributes per PS3.4 C.2.2.2, in addition to `*`/`?` wildcards.\n\nAdd `async_scu`, `async_scp` and `tls_scp_scu` examples for the `tokio` and\n`tls` features, and document them in the package README and CHANGELOG.\n\nCo-authored-by: Claude Fable 5.2 <noreply@anthropic.com>",
+          "timestamp": "2026-12-31T09:32:24+08:00",
+          "tree_id": "395c0da5bdaa161167e1f50dc5d827a423bf372f",
+          "url": "https://github.com/xbmlz/dcm4rs/commit/73494bc33a11c0d1a1ed5ad428136f1a4d753fd2"
+        },
+        "date": 1798680873174,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "sr/code",
+            "value": 740,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/code_unknown",
+            "value": 735,
+            "range": "± 3",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/context_group_code",
+            "value": 63,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/schemes",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/keywords",
+            "value": 28,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sr/snomed_rt_to_ct",
+            "value": 108,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_10",
+            "value": 47573,
+            "range": "± 7873",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "fileset/records_100",
+            "value": 1206361,
+            "range": "± 33701",
             "unit": "ns/iter"
           }
         ]
