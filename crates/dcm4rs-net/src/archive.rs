@@ -414,8 +414,9 @@ impl ScpHandler for DirectoryArchive {
     }
 }
 
-/// PS3.4 C.2.2.2.4 matching on identifier values: `*` and `?` wildcards for text, exact bytes
-/// otherwise. An empty query element matches everything.
+/// PS3.4 C.2.2.2 matching on identifier values: `*` and `?` wildcards, PN component-wise
+/// matching, date/time range matching (`A-B`, `A-`, `-B`), and multi-valued `\` matching.
+/// An empty query element matches everything; non-text values compare as exact bytes.
 fn matches_query(query: &DataSet, candidate: &DataSet) -> bool {
     query.iter().all(|element| {
         if element.tag == QUERY_LEVEL || element.value.is_empty() {
@@ -424,14 +425,116 @@ fn matches_query(query: &DataSet, candidate: &DataSet) -> bool {
         let Some(value) = candidate.get(element.tag) else {
             return false;
         };
-        let Some(pattern) = element.string().ok() else {
+        let (Ok(pattern), Ok(text)) = (element.string(), value.string()) else {
             return element.raw_value() == value.raw_value();
         };
-        let Ok(text) = value.string() else {
-            return element.raw_value() == value.raw_value();
-        };
-        wildcard_match(pattern, text)
+        match_value(element.vr, pattern, text)
     })
+}
+
+/// Match a query value against a candidate value, splitting multi-valued elements on `\`.
+fn match_value(vr: Vr, pattern: &str, text: &str) -> bool {
+    pattern
+        .split('\\')
+        .any(|p| text.split('\\').any(|t| match_single(vr, p, t)))
+}
+
+fn match_single(vr: Vr, pattern: &str, text: &str) -> bool {
+    if vr == Vr::Pn {
+        return match_person_name(pattern, text);
+    }
+    if let Some(matched) = match_range(vr, pattern, text) {
+        return matched;
+    }
+    wildcard_match(pattern, text)
+}
+
+/// PS3.4 C.2.2.2.4: a Person Name is five components separated by `^` — family, given, middle,
+/// prefix, suffix. Each component is matched independently with `*`/`?`; components absent from
+/// the query act as wildcards.
+fn match_person_name(pattern: &str, text: &str) -> bool {
+    let mut p = pattern.split('^');
+    let mut t = text.split('^');
+    (0..5).all(|_| {
+        let p = p.next().unwrap_or("*");
+        let t = t.next().unwrap_or("");
+        wildcard_match(if p.is_empty() { "*" } else { p }, t)
+    })
+}
+
+/// PS3.4 C.2.2.2.5: range matching for DA, TM and DT using `A-B`, `A-` or `-B`.
+/// Returns `None` when `pattern` is not a range for this VR.
+fn match_range(vr: Vr, pattern: &str, text: &str) -> Option<bool> {
+    if !matches!(vr, Vr::Da | Vr::Tm | Vr::Dt) || !pattern.contains('-') {
+        return None;
+    }
+    let (low, high) = pattern.split_once('-')?;
+    let value = normalize_datetime(vr, text)?;
+    if !low.is_empty() && value < normalize_datetime(vr, low)? {
+        return Some(false);
+    }
+    if !high.is_empty() && value > normalize_datetime(vr, high)? {
+        return Some(false);
+    }
+    Some(true)
+}
+
+/// Normalize a DA/TM/DT value into a fixed-width, lexicographically ordered string.
+fn normalize_datetime(vr: Vr, value: &str) -> Option<String> {
+    let value = value.trim();
+    match vr {
+        Vr::Da => {
+            let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() < 4 {
+                return None;
+            }
+            let mut out = digits;
+            while out.len() < 8 {
+                out.push('0');
+            }
+            out.truncate(8);
+            Some(out)
+        }
+        Vr::Tm => {
+            let head = value.split(['&', '+']).next().unwrap_or(value);
+            let digits: String = head.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() < 2 {
+                return None;
+            }
+            let int = &digits[..digits.len().min(6)];
+            let frac = &digits[int.len()..];
+            let mut out = int.to_owned();
+            while out.len() < 6 {
+                out.push('0');
+            }
+            out.push_str(&format!("{:0<6}", &frac[..frac.len().min(6)]));
+            Some(out)
+        }
+        Vr::Dt => {
+            let head = value.split(['&', '+']).next().unwrap_or(value);
+            let (int, frac) = match head.split_once('.') {
+                Some((int, frac)) => (int, frac),
+                None => (head, ""),
+            };
+            let digits: String = int.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() < 4 {
+                return None;
+            }
+            let mut out = digits;
+            while out.len() < 14 {
+                out.push('0');
+            }
+            out.truncate(14);
+            let frac: String = frac
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .take(6)
+                .collect();
+            out.push_str(&format!("{:0<6}", frac));
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -697,5 +800,53 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].reason, 0x0110);
         fs::remove_dir_all(&dir).expect("remove");
+    }
+    #[test]
+    fn date_time_range_matching() {
+        assert!(match_value(Vr::Da, "20240101-20241231", "20240615"));
+        assert!(match_value(Vr::Da, "20240101-20241231", "20240101"));
+        assert!(match_value(Vr::Da, "20240101-20241231", "20241231"));
+        assert!(!match_value(Vr::Da, "20240101-20241231", "20231231"));
+        assert!(!match_value(Vr::Da, "20240101-20241231", "20250101"));
+        assert!(match_value(Vr::Da, "20240101-", "20250601"));
+        assert!(match_value(Vr::Da, "-20231231", "20220101"));
+        assert!(!match_value(Vr::Da, "-20231231", "20240101"));
+        // Range boundaries compare on zero-padded fixed-width values.
+        assert!(match_value(Vr::Da, "20240101-20241231", "20240615"));
+        assert!(match_value(Vr::Tm, "080000-120000", "093000"));
+        assert!(!match_value(Vr::Tm, "080000-120000", "130000"));
+        assert!(match_value(
+            Vr::Dt,
+            "20240101080000-20240101120000",
+            "20240101103000"
+        ));
+        assert!(!match_value(
+            Vr::Dt,
+            "20240101080000-20240101120000",
+            "20240101130000"
+        ));
+        // Outside DA/TM/DT a dash is literal, not a range.
+        assert!(!match_value(Vr::Lo, "20240101-20241231", "20240615"));
+    }
+
+    #[test]
+    fn person_name_component_matching() {
+        assert!(match_value(Vr::Pn, "Doe^John", "Doe^John"));
+        assert!(match_value(Vr::Pn, "Doe^John", "Doe^John^M^Dr^Jr"));
+        assert!(match_value(Vr::Pn, "Doe", "Doe^Jane"));
+        assert!(match_value(Vr::Pn, "^John", "Doe^John"));
+        assert!(match_value(Vr::Pn, "Doe^J*", "Doe^John"));
+        assert!(!match_value(Vr::Pn, "Doe^John", "Smith^John"));
+        assert!(!match_value(Vr::Pn, "Doe^John", "Doe^Jane"));
+        assert!(match_value(Vr::Pn, "Doe\u{5c}Smith", "Smith^Alice"));
+        // Multi-valued candidate names.
+        assert!(match_value(Vr::Pn, "Smith", "Doe^John\u{5c}Smith^Alice"));
+    }
+
+    #[test]
+    fn multi_valued_matching() {
+        assert!(match_value(Vr::Cs, "MR", "CT\u{5c}MR"));
+        assert!(match_value(Vr::Cs, "CT\u{5c}MR", "MR"));
+        assert!(!match_value(Vr::Cs, "US", "CT\u{5c}MR"));
     }
 }

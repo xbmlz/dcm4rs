@@ -177,6 +177,9 @@ Rust 1.88 or newer is required.
 | `scu_worklist` | Modality Worklist C-FIND |
 | `scu_storage_commitment` | Storage Commitment N-ACTION / N-EVENT-REPORT |
 | `scu_cancel_find` | C-CANCEL-FIND-RQ after a limited number of responses |
+| `async_scu` | Tokio C-ECHO, C-STORE and C-FIND (`--features tokio`) |
+| `async_scp` | Tokio directory-backed SCP (`--features tokio`) |
+| `tls_scp_scu` | TLS C-ECHO round trip (`--features tls`) |
 
 Run any of them with `cargo run -p dcm4rs-net --example <name> -- [args...]`; each prints its usage when called without arguments. For example, to try a full round trip locally:
 
