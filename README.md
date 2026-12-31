@@ -20,8 +20,8 @@ the DIMSE services — is provided by the `dcm4rs-net` package in this workspace
 JSON model, media storage directories and waveform decoding are part of the library.
 
 > **Work in progress.** *dcm4rs* is under active development and is **not ready for production
-> use**. APIs may change without notice, and several codecs and the network layer are still
-> missing (see [Status](#status)). Use it for experiments, prototypes and evaluation only.
+> use**. APIs may change without notice, and a few codecs and service classes are still missing
+> (see [Status](#status)). Use it for experiments, prototypes and evaluation only.
 
 ## Installation
 
